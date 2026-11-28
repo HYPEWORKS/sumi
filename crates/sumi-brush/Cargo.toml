@@ -1,0 +1,15 @@
+[package]
+name = "sumi-brush"
+description = "The dab engine, stroke smoothing, the stroke buffer, shape and line rasterization"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sumi-image.workspace = true
+
+[lints]
+workspace = true

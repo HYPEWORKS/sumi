@@ -54,6 +54,7 @@ jobs:
         run: |
           ./target/release/sumi --bench-canvas --headless --size 1920x1080
           ./target/release/sumi --bench-canvas --headless --size 3840x2160 --scale 2
+          ./target/release/sumi --bench-brush --size 3840x2160 --scale 2
           ./target/release/sumi --demo --screenshot screenshot-${{ matrix.os }}.png --size 2200x1400 --scale 2
       - uses: actions/upload-artifact@v7
         with:
@@ -86,6 +87,9 @@ jobs:
       # Sampling and presenting through a real window, at 1080p, 4K and 5K.
       - name: Canvas benchmark in a window
         run: xvfb-run -a -s "-screen 0 5200x3000x24 -noreset" cargo xtask bench-canvas --no-build
+      # Paints, undoes, saves through the real window, then checks the file's pixels.
+      - name: UI test
+        run: xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" cargo xtask ui-test --no-build
 
   freebsd:
     name: FreeBSD
@@ -136,6 +140,6 @@ jobs:
         env:
           RUSTFLAGS: ""
         run: |
-          for target in edits blend selection; do
+          for target in edits blend selection decode; do
             cargo fuzz run -O --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=45
           done

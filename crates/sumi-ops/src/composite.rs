@@ -84,7 +84,18 @@ fn composite_tiles(doc: &Document, tiles: &[(u32, u32)]) -> Vec<(Tile, Mip)> {
         let mip = mips::build(&tile, b.w as usize, b.h as usize);
         (tile, mip)
     };
-    if tiles.len() < PARALLEL_FROM {
+    // Threads only for enough tiles with pixels to blend: tiles of one color composite in
+    // nanoseconds, and starting threads before the window opens slows the event loop's
+    // creation (5 ms for a blank canvas on 32 threads).
+    let pixel_tiles = tiles
+        .iter()
+        .filter(|&&(c, r)| {
+            doc.layers()
+                .iter()
+                .any(|l| l.shows() && l.tiles.tile(c, r).as_uniform().is_none())
+        })
+        .count();
+    if pixel_tiles < PARALLEL_FROM {
         return tiles.iter().map(one).collect();
     }
     let mut out: Vec<Option<(Tile, Mip)>> = vec![None; tiles.len()];

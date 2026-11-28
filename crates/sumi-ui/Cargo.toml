@@ -11,6 +11,8 @@ repository.workspace = true
 [dependencies]
 sumi-image.workspace = true
 sumi-ops.workspace = true
+fude-kit.workspace = true
+fude-platform.workspace = true
 fude-render.workspace = true
 
 [lints]

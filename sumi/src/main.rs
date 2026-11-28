@@ -6,16 +6,21 @@
 
 mod app;
 mod args;
+mod bench_brush;
 mod bench_canvas;
 mod demo;
+mod files;
+mod paint;
+mod tools;
 
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use app::{Image, Sumi};
+use app::Sumi;
 use args::{Args, Mode, USAGE};
 use bench_canvas::CanvasBench;
+use files::Image;
 use fude_platform::{App, Canvas, Ctx, Event, StartupMark, WindowOptions};
 use sumi_image::Px;
 
@@ -41,6 +46,7 @@ fn main() -> ExitCode {
         Mode::Screenshot(path) => screenshot(&args, path),
         Mode::BenchCanvas if args.headless => bench_canvas::headless(&args),
         Mode::BenchCanvas => bench_canvas::window(&args),
+        Mode::BenchBrush => bench_brush::run(&args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -51,14 +57,12 @@ fn main() -> ExitCode {
     }
 }
 
-/// What a launch opens: the generated image for `--demo`, otherwise a blank white canvas
-/// the size of a 1080p screen, as MS Paint opens.
+/// What a launch opens: the file given, the generated image for `--demo`, otherwise a
+/// blank white canvas the size of a 1080p screen, as MS Paint opens.
 fn initial_image(args: &Args) -> Result<Image, String> {
     if let Some(path) = args.files.first() {
-        return Err(format!(
-            "{}: opening images comes with the codecs (phase 2)",
-            path.display()
-        ));
+        let decoded = files::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        return Ok(Image::opened(path, decoded));
     }
     Ok(if args.demo {
         Image::new("Demo", demo::document())
@@ -166,16 +170,30 @@ impl App for Window {
     }
 
     fn draw(&mut self, canvas: &mut Canvas<'_>, scale: f32) {
+        self.draw_damaged(canvas, scale, 0);
+    }
+
+    fn draw_damaged(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        scale: f32,
+        age: u8,
+    ) -> Option<Vec<fude_platform::Rect>> {
         // As for events: a bug in drawing costs a frame, not the image.
         let app = &mut self.app;
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.draw(canvas, scale)));
-        if let Err(payload) = result {
-            eprintln!("sumi: drawing: {}", panic_message(payload.as_ref()));
-        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.draw_damaged(canvas, scale, age)
+        }));
         if let Some(b) = &mut self.startup {
             b.mark("first-draw");
             b.first_frame = Some(self.app.timing);
+        }
+        match result {
+            Ok(damage) => damage,
+            Err(payload) => {
+                eprintln!("sumi: drawing: {}", panic_message(payload.as_ref()));
+                None
+            }
         }
     }
 

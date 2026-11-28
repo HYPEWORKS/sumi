@@ -12,6 +12,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4.13"
 # Chunks of 2×2 tiles, so the fuzzer's small images span many chunks.
 sumi-image = { path = "../crates/sumi-image", features = ["small-chunks"] }
+sumi-codec = { path = "../crates/sumi-codec" }
 
 # Separate from the main workspace, so `small-chunks` never reaches normal builds.
 [workspace]
@@ -37,6 +38,13 @@ bench = false
 [[bin]]
 name = "selection"
 path = "fuzz_targets/selection.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
 test = false
 doc = false
 bench = false

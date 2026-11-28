@@ -1165,6 +1165,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-encoder"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2403,9 +2409,29 @@ dependencies = [
  "fude-platform",
  "fude-render",
  "fude-text",
+ "sumi-brush",
+ "sumi-codec",
  "sumi-image",
  "sumi-ops",
  "sumi-ui",
+]
+
+[[package]]
+name = "sumi-brush"
+version = "0.0.1"
+dependencies = [
+ "sumi-image",
+]
+
+[[package]]
+name = "sumi-codec"
+version = "0.0.1"
+dependencies = [
+ "jpeg-encoder",
+ "png",
+ "sumi-image",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2427,6 +2453,8 @@ dependencies = [
 name = "sumi-ui"
 version = "0.0.1"
 dependencies = [
+ "fude-kit",
+ "fude-platform",
  "fude-render",
  "sumi-image",
  "sumi-ops",
@@ -3243,6 +3271,11 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 [[package]]
 name = "xtask"
 version = "0.0.1"
+dependencies = [
+ "sumi-codec",
+ "sumi-image",
+ "x11rb",
+]
 
 [[package]]
 name = "yazi"
@@ -3442,6 +3475,21 @@ name = "zlib-rs"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
+
+[[package]]
+name = "zune-core"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
+dependencies = [
+ "zune-core",
+]
 
 [[package]]
 name = "zvariant"

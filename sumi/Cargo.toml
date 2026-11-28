@@ -9,6 +9,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+sumi-brush.workspace = true
+sumi-codec.workspace = true
 sumi-image.workspace = true
 sumi-ops.workspace = true
 sumi-ui.workspace = true

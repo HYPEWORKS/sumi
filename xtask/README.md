@@ -1,8 +1,8 @@
 # xtask
 
-Development tasks: benchmarks for now; the image corpus, the UI test and screenshots as the phases land. Run with `cargo xtask <task>` (`cargo xtask` alone lists them). The tasks that run sumi build the release binary first unless given `--no-build`.
+Development tasks: benchmarks and the UI test; the image corpus and screenshots as the phases land. Run with `cargo xtask <task>` (`cargo xtask` alone lists them). The tasks that run sumi build the release binary first unless given `--no-build`.
 
-No dependencies.
+Dependencies: `sumi-codec` and `sumi-image` (the UI test writes and reads PNGs); `x11rb` with XTest on Linux and the BSDs, for the UI test.
 
 ## Startup benchmark
 
@@ -20,12 +20,12 @@ Latest (Linux, X11 under Xvfb, a blank 1920×1080 canvas):
 
 | | |
 |---|---|
-| Launch → first frame | 10.8 ms median (10.3 to 11.8) |
+| Launch → first frame | 11.6 ms median (11.1 to 12.1) |
 | of which winit's event loop | 8.2 ms (as in fude: mostly libX11 and xkbcommon reading the Compose table) |
-| the first frame | 1.1 ms, canvas and status bar |
-| RSS at the first frame | 16.0 MB in a 1280×800 window; 20.4 MB in 1920×1080 (`-- --size 1920x1080`) |
+| the first frame | 1.8 ms: the canvas, the status bar, the options bar and the toolbox (its icons rasterized) |
+| RSS at the first frame | 16.7 MB in a 1280×800 window; 21.3 MB in 1920×1080 (`-- --size 1920x1080`) |
 
-Building the blank canvas's mips on threads cost 5 ms of startup (32 threads started and stopped before the event loop) until it stopped using threads for images with few pixel tiles.
+Starting threads before the window opens slows winit's event loop creation by about 5 ms (32 threads started and stopped first), so building the blank canvas's composite and mips stays on one thread: they parallelize only for enough tiles with pixels.
 
 ## Canvas benchmark
 
@@ -36,6 +36,30 @@ env -u WAYLAND_DISPLAY xvfb-run -a -s "-screen 0 5200x3000x24 -noreset" cargo xt
 Runs `sumi --bench-canvas` at 1920×1080@1, 3840×2160@2 and 5120×2880@2 (or the sizes given): pans the generated 24 MP image at 100%, zooms from fit to 400% and back, and pans at 40%, 360 frames after 10 to warm up, each timed as sampling the canvas, drawing the UI, and presenting. The screen has to be larger than the largest window; at 2× the window is asked for through `WINIT_X11_SCALE_FACTOR`, since X servers report no scale factor of their own. `--headless` draws without a window (no presenting), anywhere.
 
 `SUMI_THREADS=8` limits sampling to 8 threads, to see what a laptop would. Results and the go/no-go they decided are in [sumi-ui](../crates/sumi-ui/README.md#performance).
+
+## Brush benchmark
+
+```sh
+sumi --bench-brush --size 3840x2160 --scale 2
+```
+
+The painting budget: pointer move to frame in under 4 ms of sumi's own work at 4K over 10 layers. A 400-sample stroke of a 40 px brush (60% hard, 80% opaque) across the generated 10-layer document at 100%, without a window: each step paints up to the pointer, merges and recomposites the tiles it touched with their mips, and draws a frame of only the damage, as the window does when the platform keeps the last frame.
+
+| Screen | Threads | Paint and recomposite | Draw the damage | Pointer → frame |
+|---|---|---|---|---|
+| 3840×2160 @2× | 32 | 0.15 / 0.87 ms | 0.19 / 0.32 ms | 0.31 / 1.09 ms |
+| 3840×2160 @2× | 8 | 0.11 / 0.60 ms | 0.16 / 0.24 ms | 0.25 / 0.75 ms |
+| 1920×1080 | 32 | 0.05 / 0.37 ms | 0.10 / 0.21 ms | 0.19 / 0.58 ms |
+
+Median and 99th percentile; no move over the budget. About 15,000 pixels are redrawn per frame at 4K. Presenting the damage isn't included (it's the platform's, and small).
+
+## UI test
+
+```sh
+env -u WAYLAND_DISPLAY xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" cargo xtask ui-test
+```
+
+Drives the real window through X11 under Xvfb (Linux and the BSDs; an X server without a window manager), with fude's XTest driver: it opens a white 400×300 PNG, paints with the pencil (a line, then Shift+click for a straight one), the brush in a palette color, undoes and redoes, swaps the colors and paints with both buttons, erases to transparency, types a color into the color dialog, and quits with unsaved changes through the prompt. After each step it saves with Ctrl+S and checks pixels of the file on disk (9 checks). Positions assume scale 1 and the 1280×800 window.
 
 ## Other benchmarks
 
@@ -51,3 +75,4 @@ sumi --demo --screenshot out.png --size 2200x1400 --zoom 50  # one frame to PNG
 | File | |
 |---|---|
 | `main.rs` | Task dispatch, `bench-startup`, `bench-canvas` |
+| `ui_test.rs` | The UI test (Linux and the BSDs) |

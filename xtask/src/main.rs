@@ -1,5 +1,8 @@
 //! Development tasks. Run with `cargo xtask <task>`.
 
+#[cfg(all(unix, not(target_os = "macos")))]
+mod ui_test;
+
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
@@ -23,13 +26,20 @@ Tasks:
       Pan and zoom the generated 24 MP image at 1920x1080@1, 3840x2160@2 and
       5120x2880@2 (or the sizes given), in a window unless --headless, and report frame
       times split into sampling, the UI and presenting. The screen has to be at least
-      as large as the largest size (on Linux, run it under Xvfb).";
+      as large as the largest size (on Linux, run it under Xvfb).
+
+  ui-test [--no-build]
+      Drive the release build through X11 (painting with the pencil, brush and eraser,
+      the palette, the color dialog, undo, the unsaved-changes prompt) and check the
+      pixels it saves. Linux and BSD; run it on an X server without a window manager,
+      such as Xvfb.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("bench-startup") => bench_startup(&args[1..]),
         Some("bench-canvas") => bench_canvas(&args[1..]),
+        Some("ui-test") => ui_test(&args[1..]),
         Some("-h" | "--help") | None => {
             println!("{USAGE}");
             Ok(())
@@ -42,6 +52,18 @@ fn main() -> ExitCode {
             eprintln!("xtask: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn ui_test(args: &[String]) -> Result<(), String> {
+    let build = !args.iter().any(|a| a == "--no-build");
+    let exe = release_exe(build)?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return ui_test::run(&exe);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = exe;
+        Err("the UI test drives X11: Linux and the BSDs only".into())
     }
 }
 

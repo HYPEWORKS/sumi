@@ -4,7 +4,7 @@
 
 A cross-platform paint program that sits between MS Paint and Paint.NET. It should start instantly, respond instantly at any image size, use little memory, and look and feel polished on every platform.
 
-> Status: phases 0 (skeleton and budgets) and 1 (the image model) done: the `fude-kit` split, a window showing a tiled canvas with pan and zoom through the CPU presenter (a go on Linux), and `sumi-image`'s layers, document tree, history, selection masks and blend modes, with the composite cache, property tests and fuzzing. Next: phase 2, painting. Last updated 2026-11-28.
+> Status: phases 0 to 2 done: the `fude-kit` split and the CPU presenter (a go on Linux); the image model (layers, document tree, history, selection masks, blend modes, the composite cache); and painting: the brush engine, pencil, brush and eraser, colors and the color dialog, PNG and JPEG, the toolbox and options bar, with partial redraws. A usable MS Paint. Next: phase 3, the core tools. Last updated 2026-11-28.
 >
 > This is the high-level design: goals, how the system fits together, and the decisions that cut across crates. Each crate's README has its own design, measurements and decisions ([Crates](#crates)). Parts that aren't built yet are *(planned)* until their phase lands.
 
@@ -34,17 +34,17 @@ A cross-platform paint program that sits between MS Paint and Paint.NET. It shou
 
 | Metric | Target | Measured |
 |---|---|---|
-| Launch → first frame, warm cache | < 40 ms | 10.8 ms median (Linux, X11), a blank canvas |
+| Launch → first frame, warm cache | < 40 ms | 11.6 ms median (Linux, X11), a blank canvas with the toolbox and options bar |
 | Launch → first frame, cold | < 150 ms | |
-| Idle RAM, blank 1920×1080 canvas, 1080p window | < 30 MB | 20.4 MB (Linux, X11; RSS at the first frame) |
+| Idle RAM, blank 1920×1080 canvas, 1080p window | < 30 MB | 21.3 MB (Linux, X11; RSS at the first frame) |
 | Open a 24 MP JPEG → first screen | < 100 ms (a downscaled preview) | |
 | Open a 24 MP JPEG → fully loaded and editable | < 500 ms | |
 | RAM for an open, unedited image | ≈ 1.1 × its decoded RGBA size (96 MB for 6000×4000) | |
-| Pointer move → frame submitted, painting | < 4 ms of sumi's own work at 4K, 10 layers | |
+| Pointer move → frame submitted, painting | < 4 ms of sumi's own work at 4K, 10 layers | 0.31 ms median, 1.09 ms p99 (16 cores); 0.25 / 0.75 ms on 8 ([xtask](xtask/README.md#brush-benchmark)) |
 | Pan and zoom, 24 MP, 10 layers | 120 Hz at 4K on Linux and Windows; 5K Retina measured ([Rendering](#rendering)) | Linux, X11: 4K 3.3 ms median, 5.8 ms p99, none of 360 frames over 8.3 ms (16 cores); 8 cores: 4.0 / 10.5 ms, 27 of 360 over ([sumi-ui](crates/sumi-ui/README.md#performance)). Ten layers cost the same as one: the presenter reads the composite cache (21 ms to build for the benchmark document) |
 | Flood fill of a 4000×4000 region | < 50 ms | |
 | Idle CPU | 0 % | 0 CPU ticks over 5 s |
-| Release binary | < 12 MB | 7.4 MB (Linux x86-64) |
+| Release binary | < 12 MB | 8.5 MB (Linux x86-64), with PNG and JPEG |
 
 Measured on the same machines as fude, with the same caveat: a fast desktop (16 cores) is a best case, so laptop and per-platform numbers follow. `SUMI_THREADS` limits sampling to fewer cores to estimate a laptop.
 
@@ -107,7 +107,7 @@ Dependencies point downward only. `sumi-image`, `sumi-brush`, `sumi-ops` and `su
 |---|---|---|
 | `fude-render` | As is | Done: `Canvas::pixels_mut`, so the presenter samples straight into the frame and the chrome's draw list is rasterized over it (instead of the planned blit command; [Decision log](#decision-log)). Damage-rect rasterizing, which `rasterize` already accepts, gets used for real. |
 | `fude-text` | As is | None expected. The text tool shapes with it, so CJK, fallback and emoji come for free. |
-| `fude-platform` | As is | Done: pinch gestures (`Event::Pinch`, macOS; elsewhere pinches arrive as Ctrl+scroll) and cursor shapes for a canvas. To do: image data on the clipboard; present with damage; later, pen input ([Risks](#risks)). |
+| `fude-platform` | As is | Done: pinch gestures (`Event::Pinch`, macOS; elsewhere pinches arrive as Ctrl+scroll), cursor shapes for a canvas, and present with damage (`App::draw_damaged`, told the buffer's age). To do: image data on the clipboard; later, pen input ([Risks](#risks)). |
 | `fude-ui` | Split | The generic parts (tokens, widgets, menus, command palette, prompts, accessibility tree helpers) move into a new `fude-kit` crate that both apps use. The editor view, tabs and find bar stay in `fude-ui`. |
 
 The split is done in the fude repo first, as phase 0's first change, and fude must pass its own tests and budgets afterwards. *Done* (on fude's `fude-kit` branch): fude's 209 tests and its UI test pass, startup and frame times are unchanged, and its binary is 4 KB larger. Menus are generic over the app's action type, and each app numbers its own widgets' accessibility ids (`Part::App`). sumi depends on fude's crates by path for now, by git revision once the split is pushed ([Open decisions](#open-decisions)).
@@ -448,7 +448,7 @@ Generated from the command table where possible, so a new command becomes an MCP
 |---|---|
 | 0. Skeleton and budgets *(done)* | Split `fude-kit` out of `fude-ui` (fude passes its tests and budgets afterwards); the sumi workspace; a window showing a tiled canvas with pan and zoom through the CPU presenter; `--bench-startup`, `--bench-canvas`; CI. **Go/no-go on CPU presenting per platform:** go on Linux; Windows and macOS report from CI. |
 | 1. Image model *(done)* | `sumi-image`: tiles, copy-on-write, the document tree, history with its budget, selection masks, blend modes; property tests and fuzzing. Plus the composite cache (`sumi-ops`) and a 10-layer benchmark document. |
-| 2. Painting | `sumi-brush`: dab engine, stroke buffer, pencil, brush, eraser; colors and the color dialog; PNG and JPEG; the toolbox and options bar. A usable MS Paint. |
+| 2. Painting *(done)* | `sumi-brush`: dab engine, stroke buffer, pencil, brush, eraser; colors and the color dialog; PNG and JPEG; the toolbox and options bar. A usable MS Paint. Plus partial redraws (present with damage), atomic saves, and the UI test. |
 | 3. Core tools | Selections and floating selections, shapes, text, fill, magic wand, color picker, clipboard, tabs, the native format, hot exit. |
 | 4. Paint.NET parts | Layers and the layers panel, the history panel, adjustments and effects with previews, external filters, resize, rotate, crop, OpenRaster, GIF, WebP, BMP, ICO. |
 | 5. Large images and polish | Mips, previews while loading, budgets on the large-image corpus, accessibility, the GPU presenter if phase 0 called for it. |
@@ -522,4 +522,5 @@ Defaults taken so work can start; each can be revisited.
 | 2026-11-28 | The presenter samples straight into the frame the platform presents (`Canvas::pixels_mut` in fude-render), before the UI's draw list is rasterized over it, rather than through a new draw command that blits a canvas buffer: no viewport buffer, and no 1.1 ms copy of it per 4K frame. |
 | 2026-11-28 | A layer's tiles are a persistent grid: chunks of 16×16 tiles behind `Arc`s, so a snapshot is one reference count and an edit copies at most the chunk list and one chunk of tile handles. |
 | 2026-11-28 | Phase 1: the history budget limits only what past states hold beyond the current image (counting the image itself would drop undo steps without freeing memory); lz4 compression of old history tiles is deferred until a measured session needs it. |
+| 2026-11-28 | Phase 2: a stroke previews through a working copy of the document and the composite cache, the same path as every edit; frames draw only what changed (the platform reports the buffer's age, and presents the damage). Painting costs 1.1 ms p99 from pointer to frame at 4K over 10 layers. The color dialog lives in sumi-ui until fude needs one; tool icons are drawn from shapes, not shipped. |
 | 2026-11-28 | MCP as a stretch goal, in a separate `sumi-mcp` binary: headless over the library crates, or attached to a running sumi through the single-instance channel, with every edit an ordinary, labeled history entry. Hand-written JSON-RPC, no async runtime. |

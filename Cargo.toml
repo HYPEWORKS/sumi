@@ -13,6 +13,8 @@ license = "Apache-2.0"
 repository = "https://github.com/HYPEWORKS/sumi"
 
 [workspace.dependencies]
+sumi-brush = { path = "crates/sumi-brush" }
+sumi-codec = { path = "crates/sumi-codec" }
 sumi-image = { path = "crates/sumi-image" }
 sumi-ops = { path = "crates/sumi-ops" }
 sumi-ui = { path = "crates/sumi-ui" }
@@ -23,6 +25,12 @@ fude-kit = { path = "../fude/crates/fude-kit" }
 fude-platform = { path = "../fude/crates/fude-platform" }
 fude-render = { path = "../fude/crates/fude-render" }
 fude-text = { path = "../fude/crates/fude-text" }
+
+# Codecs (sumi-codec).
+png = { version = "0.18.1", default-features = false }
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+zune-core = { version = "0.5", default-features = false, features = ["std"] }
+jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
 
 # Tests only.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

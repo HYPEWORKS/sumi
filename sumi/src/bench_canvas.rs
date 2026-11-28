@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use fude_platform::{Canvas, WindowOptions};
 
-use crate::app::{Image, Sumi};
+use crate::app::Sumi;
 use crate::args::Args;
+use crate::files::Image;
 use crate::{Window, demo};
 
 /// A 120 Hz frame.

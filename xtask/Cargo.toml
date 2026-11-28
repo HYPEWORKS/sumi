@@ -8,5 +8,14 @@ publish.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[dependencies]
+# The UI test writes and reads the PNGs it paints on.
+sumi-codec.workspace = true
+sumi-image.workspace = true
+
+# `cargo xtask ui-test` drives the app through X11 (XTest), on Linux and the BSDs.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = { version = "0.13.2", features = ["xtest"] }
+
 [lints]
 workspace = true

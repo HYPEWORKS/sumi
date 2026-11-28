@@ -4,7 +4,7 @@ use std::path::PathBuf;
 pub const USAGE: &str = "\
 sumi: a fast, uncomplicated paint program
 
-Usage: sumi [OPTIONS]
+Usage: sumi [OPTIONS] [IMAGE]
 
 Options:
   --demo                 Open a generated 24 MP, 10-layer image instead of a blank canvas
@@ -16,6 +16,8 @@ Development:
   --bench-canvas         Pan and zoom the generated 24 MP image in a window and print
                          frame times, split into sampling, the UI and presenting
   --headless             With --bench-canvas, draw without a window (no presenting)
+  --bench-brush          Paint a scripted stroke over the 10-layer image without a window
+                         and print the time from each pointer move to a finished frame
   --screenshot <PATH>    Render one frame without a window, save it as PNG, and exit
   --zoom <PERCENT>       With --screenshot, the zoom (default: fit)
   --size <WxH>           Frame size in physical pixels for --bench-canvas and the modes
@@ -31,6 +33,7 @@ pub enum Mode {
     Version,
     Screenshot(PathBuf),
     BenchCanvas,
+    BenchBrush,
 }
 
 #[derive(Debug, PartialEq)]
@@ -70,6 +73,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
             Some("--demo") => out.demo = true,
             Some("--bench-startup") => out.bench_startup = true,
             Some("--bench-canvas") => out.mode = Mode::BenchCanvas,
+            Some("--bench-brush") => out.mode = Mode::BenchBrush,
             Some("--headless") => out.headless = true,
             Some("--screenshot") => out.mode = Mode::Screenshot(value("--screenshot")?.into()),
             Some("--zoom") => {
