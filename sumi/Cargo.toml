@@ -1,0 +1,21 @@
+[package]
+name = "sumi"
+description = "A fast, uncomplicated paint program"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sumi-image.workspace = true
+sumi-ops.workspace = true
+sumi-ui.workspace = true
+fude-kit.workspace = true
+fude-platform.workspace = true
+fude-render.workspace = true
+fude-text.workspace = true
+
+[lints]
+workspace = true

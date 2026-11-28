@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  # sumi uses fude's crates from a checkout next to it (ARCHITECTURE.md, "Open
+  # decisions"), until they're taken by git revision.
+  FUDE_REF: fude-kit
+
+defaults:
+  run:
+    working-directory: sumi
+
+jobs:
+  check:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: sumi
+      - uses: actions/checkout@v7
+        with:
+          repository: HYPEWORKS/fude
+          ref: ${{ env.FUDE_REF }}
+          path: fude
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sumi
+      - name: Format
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Release build
+        run: cargo build --release --locked -p sumi
+      # Sampling the canvas, without a window: the 24 MP image panned and zoomed.
+      - name: Canvas benchmark (no window needed)
+        shell: bash
+        run: |
+          ./target/release/sumi --bench-canvas --headless --size 1920x1080
+          ./target/release/sumi --bench-canvas --headless --size 3840x2160 --scale 2
+          ./target/release/sumi --demo --screenshot screenshot-${{ matrix.os }}.png --size 2200x1400 --scale 2
+      - uses: actions/upload-artifact@v7
+        with:
+          name: screenshot-${{ matrix.os }}
+          path: sumi/screenshot-*.png
+
+  window:
+    name: window (Linux, X11)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: sumi
+      - uses: actions/checkout@v7
+        with:
+          repository: HYPEWORKS/fude
+          ref: ${{ env.FUDE_REF }}
+          path: fude
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sumi
+      - name: Install X server and runtime libraries
+        run: sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y xvfb libxkbcommon-x11-0 libxcursor1 libx11-xcb1
+      # Report-only until there's a baseline for runner noise; then add --check.
+      # -noreset: by default Xvfb resets whenever its last client exits, which would add
+      # ~30 ms to every launch after the first.
+      - name: Measure startup
+        run: xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" cargo xtask bench-startup --runs 20
+      # Sampling and presenting through a real window, at 1080p, 4K and 5K.
+      - name: Canvas benchmark in a window
+        run: xvfb-run -a -s "-screen 0 5200x3000x24 -noreset" cargo xtask bench-canvas --no-build
+
+  freebsd:
+    name: FreeBSD
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: sumi
+      - uses: actions/checkout@v7
+        with:
+          repository: HYPEWORKS/fude
+          ref: ${{ env.FUDE_REF }}
+          path: fude
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: |
+            pkg install -y curl
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          run: |
+            . "$HOME/.cargo/env"
+            cd sumi
+            cargo build --workspace --locked
+            cargo test --workspace --locked

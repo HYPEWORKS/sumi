@@ -1,0 +1,15 @@
+[package]
+name = "sumi-ops"
+description = "Effects, adjustments, fill, magic wand, resampling, mips and the tile job pool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sumi-image.workspace = true
+
+[lints]
+workspace = true

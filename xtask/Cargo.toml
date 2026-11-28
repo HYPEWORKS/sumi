@@ -1,0 +1,12 @@
+[package]
+name = "xtask"
+description = "Development tasks: benchmarks, the image corpus, the UI test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

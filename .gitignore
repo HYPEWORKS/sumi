@@ -1,0 +1,5 @@
+/target
+*.png
+!assets/**/*.png
+!docs/screenshots/*.png
+!crates/*/tests/snapshots/*.png
