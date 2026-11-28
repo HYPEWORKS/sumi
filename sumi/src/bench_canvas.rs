@@ -202,15 +202,24 @@ fn line(name: &str, t: &mut Times, window: bool) {
 
 fn bench_app() -> Sumi {
     let started = Instant::now();
-    let tiles = demo::image();
+    let doc = demo::document();
     let generated = started.elapsed();
-    let image = Image::new("Benchmark", tiles);
+    let image = Image::new("Benchmark", doc);
+    let c = &image.composite;
+    let layer_bytes: usize = image
+        .doc()
+        .layers()
+        .iter()
+        .map(|l| l.tiles.pixel_bytes())
+        .sum();
     eprintln!(
-        "generated the image in {:.0} ms, its mips in {:.0} ms ({:.1} MB of pixels, {:.1} MB of mips)",
+        "generated {} layers in {:.0} ms, composited them and built mips in {:.0} ms ({:.1} MB of layer pixels, {:.1} MB composite, {:.1} MB of mips)",
+        image.doc().layers().len(),
         generated.as_secs_f64() * 1000.0,
         (started.elapsed() - generated).as_secs_f64() * 1000.0,
-        image.tiles.pixel_bytes() as f64 / 1e6,
-        image.mips.bytes() as f64 / 1e6,
+        layer_bytes as f64 / 1e6,
+        c.tiles().pixel_bytes() as f64 / 1e6,
+        c.mips().bytes() as f64 / 1e6,
     );
     Sumi::new(image)
 }

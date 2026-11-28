@@ -7,7 +7,7 @@ sumi: a fast, uncomplicated paint program
 Usage: sumi [OPTIONS]
 
 Options:
-  --demo                 Open a generated 24 MP image instead of a blank canvas
+  --demo                 Open a generated 24 MP, 10-layer image instead of a blank canvas
   -h, --help             Print help
   -V, --version          Print version
 

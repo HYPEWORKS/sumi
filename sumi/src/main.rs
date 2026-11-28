@@ -61,7 +61,7 @@ fn initial_image(args: &Args) -> Result<Image, String> {
         ));
     }
     Ok(if args.demo {
-        Image::new("Demo", demo::image())
+        Image::new("Demo", demo::document())
     } else {
         Image::blank(1920, 1080, Px::WHITE)
     })

@@ -4,10 +4,10 @@
 
 A cross-platform paint program somewhere between MS Paint and Paint.NET: instant startup, instant response at any image size, low memory use. Windows, macOS and Linux, with BSD as a bonus.
 
-> **Status: phase 0.** A window shows a tiled canvas with pan and zoom through the CPU presenter, with the benchmarks that decided it ([roadmap](ARCHITECTURE.md#roadmap)). Painting comes in phase 2.
+> **Status: phase 1.** A window shows a layered, tiled canvas with pan and zoom through the CPU presenter, with the benchmarks that decided it, over the image model: layers with blend modes, a persistent document tree, undo history and selections ([roadmap](ARCHITECTURE.md#roadmap)). Painting comes in phase 2.
 
 - Starts in 11 ms with a blank canvas, at 20 MB of memory and no CPU while idle
-- Pans and zooms a 24 MP image at 120 Hz in a 4K window, drawn on the CPU
+- Pans and zooms a 24 MP, 10-layer image at 120 Hz in a 4K window, drawn on the CPU
 - Nearest neighbor zoomed in with a pixel grid from 800%, trilinear from mips zoomed out, a checkerboard under transparency
 
 ## Building
@@ -37,6 +37,7 @@ cargo clippy --workspace --all-targets
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): goals, budgets, how the crates fit together. Each crate has a README with its own design.
 - [xtask](xtask/README.md): the startup and canvas benchmarks (`cargo xtask`).
+- [fuzz](fuzz/README.md): fuzzing the image model.
 
 ## License
 

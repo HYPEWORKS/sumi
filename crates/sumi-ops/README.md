@@ -1,8 +1,14 @@
 # sumi-ops
 
-Operations over images, split over tiles and cores. For now: building mip chains, and running work over bands of rows in parallel. Effects, adjustments, flood fill, the magic wand, resampling, rotation and the tile job pool come with phases 3 and 4 (`ARCHITECTURE.md`, "Effects and adjustments").
+Operations over images, split over tiles and cores. For now: the composite cache, building mip chains, and running work over bands of rows in parallel. Effects, adjustments, flood fill, the magic wand, resampling, rotation and the tile job pool come with phases 3 and 4 (`ARCHITECTURE.md`, "Effects and adjustments").
 
 Dependencies: `sumi-image`. Used by `sumi-ui` and `sumi`; tested headless.
+
+## The composite cache
+
+[`Composite`] holds each tile's flattened result of all visible layers (sumi-image's `composite_tile`) and its mip chain: what the presenter draws. `update` brings it to a new document state, recompositing only the tiles `changes_since` names: a stroke recomposites the tiles it touched, a layer's opacity change the tiles where that layer has pixels, an added or removed layer everything. More than 32 tiles are done on every core.
+
+The generated 10-layer, 24 MP benchmark document composites with its mips in 21 ms (32 threads). Today a big update runs on the UI thread; in later phases it moves to a worker, showing the old composite until the new one is ready (`ARCHITECTURE.md`, principles 1 and 2).
 
 ## Mips
 
@@ -20,9 +26,11 @@ Today chains are built when an image opens; in phase 5 they're built lazily on w
 
 | File | |
 |---|---|
+| `composite.rs` | [`Composite`]: the composite cache |
 | `mips.rs` | Mip chains, for a tile and a grid |
 | `par.rs` | Work over bands of rows, on every core |
 
+[`Composite`]: src/composite.rs
 [`mips::build`]: src/mips.rs
 [`mips::build_grid`]: src/mips.rs
 [`par::bands`]: src/par.rs

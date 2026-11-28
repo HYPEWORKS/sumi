@@ -23,8 +23,8 @@ pub fn build_grid(grid: &TileGrid) -> MipGrid {
                 (i % cols as usize) as u32,
                 (first + i / cols as usize) as u32,
             );
-            let (_, _, w, h) = grid.tile_bounds(col, row);
-            *slot = Some(build(grid.tile(col, row), w as usize, h as usize));
+            let b = grid.tile_bounds(col, row);
+            *slot = Some(build(grid.tile(col, row), b.w as usize, b.h as usize));
         }
     });
     MipGrid::from_vec(cols, rows, mips)

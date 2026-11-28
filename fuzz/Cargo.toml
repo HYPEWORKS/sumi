@@ -1,0 +1,42 @@
+[package]
+name = "sumi-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+# Chunks of 2×2 tiles, so the fuzzer's small images span many chunks.
+sumi-image = { path = "../crates/sumi-image", features = ["small-chunks"] }
+
+# Separate from the main workspace, so `small-chunks` never reaches normal builds.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "edits"
+path = "fuzz_targets/edits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blend"
+path = "fuzz_targets/blend.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "selection"
+path = "fuzz_targets/selection.rs"
+test = false
+doc = false
+bench = false

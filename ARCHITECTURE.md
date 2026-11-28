@@ -4,7 +4,7 @@
 
 A cross-platform paint program that sits between MS Paint and Paint.NET. It should start instantly, respond instantly at any image size, use little memory, and look and feel polished on every platform.
 
-> Status: phase 0 (skeleton and budgets) done: the `fude-kit` split, a window showing a tiled canvas with pan and zoom through the CPU presenter, the startup and canvas benchmarks, CI. The CPU presenter is a go on Linux. Next: phase 1, the image model. Last updated 2026-11-28.
+> Status: phases 0 (skeleton and budgets) and 1 (the image model) done: the `fude-kit` split, a window showing a tiled canvas with pan and zoom through the CPU presenter (a go on Linux), and `sumi-image`'s layers, document tree, history, selection masks and blend modes, with the composite cache, property tests and fuzzing. Next: phase 2, painting. Last updated 2026-11-28.
 >
 > This is the high-level design: goals, how the system fits together, and the decisions that cut across crates. Each crate's README has its own design, measurements and decisions ([Crates](#crates)). Parts that aren't built yet are *(planned)* until their phase lands.
 
@@ -41,12 +41,12 @@ A cross-platform paint program that sits between MS Paint and Paint.NET. It shou
 | Open a 24 MP JPEG → fully loaded and editable | < 500 ms | |
 | RAM for an open, unedited image | ≈ 1.1 × its decoded RGBA size (96 MB for 6000×4000) | |
 | Pointer move → frame submitted, painting | < 4 ms of sumi's own work at 4K, 10 layers | |
-| Pan and zoom, 24 MP, 10 layers | 120 Hz at 4K on Linux and Windows; 5K Retina measured ([Rendering](#rendering)) | Linux, X11, one flattened layer: 4K 3.3 ms median, 5.8 ms p99, none of 360 frames over 8.3 ms (16 cores); 8 cores: 4.0 / 10.5 ms, 27 of 360 over ([sumi-ui](crates/sumi-ui/README.md#performance)) |
+| Pan and zoom, 24 MP, 10 layers | 120 Hz at 4K on Linux and Windows; 5K Retina measured ([Rendering](#rendering)) | Linux, X11: 4K 3.3 ms median, 5.8 ms p99, none of 360 frames over 8.3 ms (16 cores); 8 cores: 4.0 / 10.5 ms, 27 of 360 over ([sumi-ui](crates/sumi-ui/README.md#performance)). Ten layers cost the same as one: the presenter reads the composite cache (21 ms to build for the benchmark document) |
 | Flood fill of a 4000×4000 region | < 50 ms | |
 | Idle CPU | 0 % | 0 CPU ticks over 5 s |
 | Release binary | < 12 MB | 7.4 MB (Linux x86-64) |
 
-Measured on the same machines as fude, with the same caveat: a fast desktop (16 cores) is a best case, so laptop and per-platform numbers follow. `SUMI_THREADS` limits sampling to fewer cores to estimate a laptop. The 10-layer canvas benchmark waits for layers (phase 1); with a composite cache, panning and zooming cost the same as for one flattened layer, which is what's measured so far.
+Measured on the same machines as fude, with the same caveat: a fast desktop (16 cores) is a best case, so laptop and per-platform numbers follow. `SUMI_THREADS` limits sampling to fewer cores to estimate a laptop.
 
 ## UX principles
 
@@ -138,7 +138,7 @@ The split is done in the fude repo first, as phase 0's first change, and fude mu
 
 - **Undo is a list of document roots.** Each history entry holds the root after the edit and a name for the history panel ("Brush", "Gaussian Blur", "Resize Canvas"). Undo and redo swap roots, so they're O(1) whatever the edit was.
 - **Memory is only what changed.** Entries share every untouched tile, so a stroke's entry costs the tiles it touched. Structural edits (resize, crop, layer add, delete or reorder) are the same mechanism; resize just touches everything.
-- **A byte budget caps history** (default 1 GB, set in the settings). Unique tile bytes are counted as entries are pushed; past the budget, the oldest entries are dropped. Tiles only reachable from entries older than the 20 most recent are compressed with lz4 on a worker and decompressed on undo.
+- **A byte budget caps history** (default 1 GB, set in the settings). Unique tile bytes are counted as entries are pushed; past the budget (counting only what past states hold beyond the current image), the oldest entries are dropped. *(Later, if measurements call for it)* tiles only reachable from entries older than the 20 most recent are compressed with lz4 on a worker and decompressed on undo.
 - **One gesture, one entry.** A stroke, a shape commit, an effect apply and a whole drag-to-move are each a single entry.
 
 ### Selections
@@ -447,7 +447,7 @@ Generated from the command table where possible, so a new command becomes an MCP
 | Phase | Deliverable |
 |---|---|
 | 0. Skeleton and budgets *(done)* | Split `fude-kit` out of `fude-ui` (fude passes its tests and budgets afterwards); the sumi workspace; a window showing a tiled canvas with pan and zoom through the CPU presenter; `--bench-startup`, `--bench-canvas`; CI. **Go/no-go on CPU presenting per platform:** go on Linux; Windows and macOS report from CI. |
-| 1. Image model | `sumi-image`: tiles, copy-on-write, the document tree, history with its budget, selection masks, blend modes; property tests and fuzzing. |
+| 1. Image model *(done)* | `sumi-image`: tiles, copy-on-write, the document tree, history with its budget, selection masks, blend modes; property tests and fuzzing. Plus the composite cache (`sumi-ops`) and a 10-layer benchmark document. |
 | 2. Painting | `sumi-brush`: dab engine, stroke buffer, pencil, brush, eraser; colors and the color dialog; PNG and JPEG; the toolbox and options bar. A usable MS Paint. |
 | 3. Core tools | Selections and floating selections, shapes, text, fill, magic wand, color picker, clipboard, tabs, the native format, hot exit. |
 | 4. Paint.NET parts | Layers and the layers panel, the history panel, adjustments and effects with previews, external filters, resize, rotate, crop, OpenRaster, GIF, WebP, BMP, ICO. |
@@ -521,4 +521,5 @@ Defaults taken so work can start; each can be revisited.
 | 2026-11-28 | Phase 0: the CPU presenter is a go on Linux. At 4K every frame of the pan and zoom benchmark fits 120 Hz on 16 cores; on 8, 7% miss, all zoomed out near fit, where sampling (not presenting, 1.7 ms) is the cost. The sampler gets cheaper in phase 5; no GPU presenter for Linux. |
 | 2026-11-28 | The presenter samples straight into the frame the platform presents (`Canvas::pixels_mut` in fude-render), before the UI's draw list is rasterized over it, rather than through a new draw command that blits a canvas buffer: no viewport buffer, and no 1.1 ms copy of it per 4K frame. |
 | 2026-11-28 | A layer's tiles are a persistent grid: chunks of 16×16 tiles behind `Arc`s, so a snapshot is one reference count and an edit copies at most the chunk list and one chunk of tile handles. |
+| 2026-11-28 | Phase 1: the history budget limits only what past states hold beyond the current image (counting the image itself would drop undo steps without freeing memory); lz4 compression of old history tiles is deferred until a measured session needs it. |
 | 2026-11-28 | MCP as a stretch goal, in a separate `sumi-mcp` binary: headless over the library crates, or attached to a running sumi through the single-instance channel, with every edit an ordinary, labeled history entry. Hand-written JSON-RPC, no async runtime. |

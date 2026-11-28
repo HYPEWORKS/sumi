@@ -1,21 +1,51 @@
-//! A layer's tiles: a persistent grid, so a snapshot is O(1) and an edit copies only the
-//! path to what it changes.
+//! Grids of tiles: a layer's pixels, a selection's coverage. Persistent, so a snapshot is
+//! O(1) and an edit copies only the path to what it changes.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::{Px, TILE, Tile};
+use crate::{Px, Rect, TILE, Tile};
 
-/// Tiles per side of a chunk: a chunk is 16×16 tiles, 1024×1024 pixels.
+/// Tiles per side of a chunk: a chunk is 16×16 tiles, 1024×1024 pixels. (2×2 with the
+/// `small-chunks` feature, so the fuzzer's small images span many chunks.)
+#[cfg(not(feature = "small-chunks"))]
 pub const CHUNK: usize = 16;
+#[cfg(feature = "small-chunks")]
+pub const CHUNK: usize = 2;
 const CHUNK_AREA: usize = CHUNK * CHUNK;
 
-#[derive(Clone, Debug)]
-struct Chunk {
-    tiles: [Tile; CHUNK_AREA],
+/// What a grid holds: a tile that's cheap to clone (its storage shared).
+pub trait GridTile: Clone + Default {
+    /// Whether two tiles are the same storage, or the same single value: if so, nothing
+    /// changed between them. Compared without looking at pixels.
+    fn same(&self, other: &Self) -> bool;
+    /// Bytes of storage it holds (shared or not).
+    fn bytes(&self) -> usize;
+    /// Its storage's address, for counting shared storage once.
+    fn storage_id(&self) -> Option<usize>;
 }
 
-impl Chunk {
-    fn filled(tile: &Tile) -> Chunk {
+impl GridTile for Tile {
+    fn same(&self, other: &Tile) -> bool {
+        Tile::same(self, other)
+    }
+
+    fn bytes(&self) -> usize {
+        Tile::bytes(self)
+    }
+
+    fn storage_id(&self) -> Option<usize> {
+        Tile::storage_id(self)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Chunk<T> {
+    tiles: [T; CHUNK_AREA],
+}
+
+impl<T: Clone> Chunk<T> {
+    fn filled(tile: &T) -> Chunk<T> {
         Chunk {
             tiles: std::array::from_fn(|_| tile.clone()),
         }
@@ -24,37 +54,36 @@ impl Chunk {
 
 /// The tiles of an image `width` × `height` pixels, in a grid of 64×64 tiles.
 ///
-/// Cloning is O(1) (a reference count), and clones share every tile. An edit copies at
-/// most the grid's root (one pointer per chunk: 24 for a 24 MP image), one chunk of 256
-/// tile handles, and the tile itself if it was shared. That makes snapshots for workers
-/// and history entries free, and an edit's memory only what it touched.
+/// Cloning is O(1) (a reference count), and clones share every tile. Tiles are grouped
+/// into chunks of 16×16, and an edit copies at most the grid's root (one pointer per
+/// chunk: 24 for a 24 MP image), one chunk of 256 tile handles, and the tile itself if it
+/// was shared. That makes snapshots for workers and history entries free, and an edit's
+/// memory only what it touched.
 ///
 /// Pixels of edge tiles that lie outside the image are kept transparent, or the tile's
 /// one color; nothing reads them.
 #[derive(Clone, Debug)]
-pub struct TileGrid {
+pub struct Grid<T> {
     width: u32,
     height: u32,
     cols: u32,
     rows: u32,
     chunk_cols: u32,
-    chunks: Arc<Vec<Arc<Chunk>>>,
+    chunks: Arc<Vec<Arc<Chunk<T>>>>,
 }
 
-impl TileGrid {
-    /// A transparent image: one chunk of empty tiles, shared by the whole grid.
-    pub fn new(width: u32, height: u32) -> TileGrid {
-        TileGrid::filled(width, height, Px::TRANSPARENT)
-    }
+/// A layer's pixels.
+pub type TileGrid = Grid<Tile>;
 
-    /// An image of one color, with no pixel memory.
-    pub fn filled(width: u32, height: u32, px: Px) -> TileGrid {
+impl<T: GridTile> Grid<T> {
+    /// A grid with every tile `tile`: one chunk, shared by the whole grid.
+    pub fn with_tile(width: u32, height: u32, tile: T) -> Grid<T> {
         let cols = width.div_ceil(TILE as u32);
         let rows = height.div_ceil(TILE as u32);
         let chunk_cols = cols.div_ceil(CHUNK as u32);
         let chunk_rows = rows.div_ceil(CHUNK as u32);
-        let chunk = Arc::new(Chunk::filled(&Tile::uniform(px)));
-        TileGrid {
+        let chunk = Arc::new(Chunk::filled(&tile));
+        Grid {
             width,
             height,
             cols,
@@ -64,15 +93,12 @@ impl TileGrid {
         }
     }
 
-    /// An image whose tiles come from `tile(col, row)`.
-    pub fn from_fn(width: u32, height: u32, mut tile: impl FnMut(u32, u32) -> Tile) -> TileGrid {
-        let mut grid = TileGrid::new(width, height);
+    /// A grid whose tiles come from `tile(col, row)`.
+    pub fn from_fn(width: u32, height: u32, mut tile: impl FnMut(u32, u32) -> T) -> Grid<T> {
+        let mut grid = Grid::with_tile(width, height, T::default());
         for row in 0..grid.rows {
             for col in 0..grid.cols {
-                let t = tile(col, row);
-                if !t.is_empty() {
-                    grid.set(col, row, t);
-                }
+                grid.set(col, row, tile(col, row));
             }
         }
         grid
@@ -108,22 +134,128 @@ impl TileGrid {
 
     /// # Panics
     /// If the tile is outside the grid.
-    pub fn tile(&self, col: u32, row: u32) -> &Tile {
+    pub fn tile(&self, col: u32, row: u32) -> &T {
         let (chunk, i) = self.index(col, row);
         &self.chunks[chunk].tiles[i]
     }
 
     /// The tile to edit, copying what it shares with other grids on the way.
-    pub fn tile_mut(&mut self, col: u32, row: u32) -> &mut Tile {
+    pub fn tile_mut(&mut self, col: u32, row: u32) -> &mut T {
         let (chunk, i) = self.index(col, row);
         let chunks = Arc::make_mut(&mut self.chunks);
         &mut Arc::make_mut(&mut chunks[chunk]).tiles[i]
     }
 
-    pub fn set(&mut self, col: u32, row: u32, tile: Tile) {
+    pub fn set(&mut self, col: u32, row: u32, tile: T) {
         if !self.tile(col, row).same(&tile) {
             *self.tile_mut(col, row) = tile;
         }
+    }
+
+    /// Every tile with its column and row, row by row.
+    pub fn tiles(&self) -> impl Iterator<Item = (u32, u32, &T)> {
+        (0..self.rows)
+            .flat_map(move |row| (0..self.cols).map(move |col| (col, row, self.tile(col, row))))
+    }
+
+    /// The pixel rectangle of a tile, cut to the image.
+    pub fn tile_bounds(&self, col: u32, row: u32) -> Rect {
+        let (x, y) = (col * TILE as u32, row * TILE as u32);
+        Rect::new(
+            x as i32,
+            y as i32,
+            (self.width - x).min(TILE as u32) as i32,
+            (self.height - y).min(TILE as u32) as i32,
+        )
+    }
+
+    /// The tiles a pixel rectangle touches: `(col0, row0, col1, row1)`, exclusive ends,
+    /// cut to the grid.
+    pub fn tiles_in(&self, r: Rect) -> (u32, u32, u32, u32) {
+        let r = r.intersect(Rect::new(0, 0, self.width as i32, self.height as i32));
+        if r.is_empty() {
+            return (0, 0, 0, 0);
+        }
+        let t = TILE as i32;
+        (
+            (r.x / t) as u32,
+            (r.y / t) as u32,
+            (r.right() + t - 1).div_euclid(t) as u32,
+            (r.bottom() + t - 1).div_euclid(t) as u32,
+        )
+    }
+
+    /// Whether `other` is this grid, unedited: the same root.
+    pub fn ptr_eq(&self, other: &Grid<T>) -> bool {
+        Arc::ptr_eq(&self.chunks, &other.chunks)
+    }
+
+    /// The tiles that differ from `other`'s, a grid of the same size: chunks they share
+    /// are skipped whole, so this costs what changed, not the image.
+    pub fn diff(&self, other: &Grid<T>) -> Vec<(u32, u32)> {
+        assert_eq!(
+            (self.width, self.height),
+            (other.width, other.height),
+            "diff of grids of different sizes"
+        );
+        let mut out = Vec::new();
+        if self.ptr_eq(other) {
+            return out;
+        }
+        for (k, (a, b)) in self.chunks.iter().zip(other.chunks.iter()).enumerate() {
+            if Arc::ptr_eq(a, b) {
+                continue;
+            }
+            let (cc, cr) = (
+                (k % self.chunk_cols as usize) * CHUNK,
+                (k / self.chunk_cols as usize) * CHUNK,
+            );
+            for (i, (ta, tb)) in a.tiles.iter().zip(&b.tiles).enumerate() {
+                let (col, row) = ((cc + i % CHUNK) as u32, (cr + i / CHUNK) as u32);
+                if col < self.cols && row < self.rows && !ta.same(tb) {
+                    out.push((col, row));
+                }
+            }
+        }
+        out
+    }
+
+    /// The ids of every storage the grid's tiles use, into `seen`; returns the bytes of
+    /// those not seen before.
+    pub fn count_storage(&self, seen: &mut HashSet<usize>) -> usize {
+        let mut bytes = 0;
+        let mut chunks = HashSet::new();
+        for chunk in self.chunks.iter() {
+            // A chunk shared by several slots (a new grid) is counted once.
+            if !chunks.insert(Arc::as_ptr(chunk) as usize) {
+                continue;
+            }
+            for t in &chunk.tiles {
+                if let Some(id) = t.storage_id()
+                    && seen.insert(id)
+                {
+                    bytes += t.bytes();
+                }
+            }
+        }
+        bytes
+    }
+
+    /// Bytes of storage, counting each tile's storage once even where the grid shares it.
+    pub fn storage_bytes(&self) -> usize {
+        self.count_storage(&mut HashSet::new())
+    }
+}
+
+impl Grid<Tile> {
+    /// A transparent image: one chunk of empty tiles, shared by the whole grid.
+    pub fn new(width: u32, height: u32) -> TileGrid {
+        Grid::with_tile(width, height, Tile::Empty)
+    }
+
+    /// An image of one color, with no pixel memory.
+    pub fn filled(width: u32, height: u32, px: Px) -> TileGrid {
+        Grid::with_tile(width, height, Tile::uniform(px))
     }
 
     /// The pixel at (`x`, `y`); transparent outside the image.
@@ -136,36 +268,46 @@ impl TileGrid {
             .pixel(x % TILE, y % TILE)
     }
 
-    /// Every tile with its column and row, row by row.
-    pub fn tiles(&self) -> impl Iterator<Item = (u32, u32, &Tile)> {
-        (0..self.rows)
-            .flat_map(move |row| (0..self.cols).map(move |col| (col, row, self.tile(col, row))))
+    /// Sets one pixel; nothing outside the image.
+    pub fn set_pixel(&mut self, x: i64, y: i64, px: Px) {
+        if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
+            return;
+        }
+        let (x, y) = (x as usize, y as usize);
+        let tile = self.tile_mut((x / TILE) as u32, (y / TILE) as u32);
+        if tile.pixel(x % TILE, y % TILE) != px {
+            tile.pixels_mut()[(y % TILE) * TILE + x % TILE] = px.0;
+        }
     }
 
-    /// The pixel rectangle of a tile, cut to the image: `(x, y, width, height)`.
-    pub fn tile_bounds(&self, col: u32, row: u32) -> (u32, u32, u32, u32) {
-        let (x, y) = (col * TILE as u32, row * TILE as u32);
-        (
-            x,
-            y,
-            (self.width - x).min(TILE as u32),
-            (self.height - y).min(TILE as u32),
-        )
-    }
-
-    /// Whether `other` is this grid, unedited: the same root.
-    pub fn ptr_eq(&self, other: &TileGrid) -> bool {
-        Arc::ptr_eq(&self.chunks, &other.chunks)
+    /// Fills a rectangle with one color: tiles it covers whole become that color (no pixel
+    /// memory), the others are edited and demoted if they come out one color.
+    pub fn fill_rect(&mut self, r: Rect, px: Px) {
+        let r = r.intersect(Rect::new(0, 0, self.width as i32, self.height as i32));
+        let (c0, r0, c1, r1) = self.tiles_in(r);
+        for row in r0..r1 {
+            for col in c0..c1 {
+                let b = self.tile_bounds(col, row);
+                let part = b.intersect(r);
+                if part == b {
+                    self.set(col, row, Tile::uniform(px));
+                    continue;
+                }
+                let tile = self.tile_mut(col, row);
+                let p = tile.pixels_mut();
+                for y in part.y - b.y..part.bottom() - b.y {
+                    let start = y as usize * TILE + (part.x - b.x) as usize;
+                    p[start..start + part.w as usize].fill(px.0);
+                }
+                *tile = std::mem::take(tile).demoted();
+            }
+        }
     }
 
     /// Bytes of pixel memory, counting each tile's storage once even where the grid
     /// shares it.
     pub fn pixel_bytes(&self) -> usize {
-        let mut seen = std::collections::HashSet::new();
-        self.tiles()
-            .filter(|(_, _, t)| t.storage_id().is_some_and(|id| seen.insert(id)))
-            .map(|(_, _, t)| t.bytes())
-            .sum()
+        self.storage_bytes()
     }
 }
 
@@ -181,7 +323,7 @@ mod tests {
         assert_eq!(g.pixel(5999, 3999), Px::WHITE);
         assert_eq!(g.pixel(6000, 0), Px::TRANSPARENT);
         assert_eq!(g.pixel(-1, 0), Px::TRANSPARENT);
-        assert_eq!(g.tile_bounds(93, 62), (5952, 3968, 48, 32));
+        assert_eq!(g.tile_bounds(93, 62), Rect::new(5952, 3968, 48, 32));
     }
 
     #[test]
@@ -201,6 +343,9 @@ mod tests {
         assert!(g.tile(0, 0).same(snapshot.tile(0, 0)));
         assert_eq!(g.pixel_bytes(), 2 * 16384);
         assert_eq!(snapshot.pixel_bytes(), 16384);
+        let mut changed = g.diff(&snapshot);
+        changed.sort_unstable();
+        assert_eq!(changed, [(10, 5), (40, 30)]);
     }
 
     #[test]
@@ -209,5 +354,21 @@ mod tests {
         assert_eq!(g.pixel(199, 129), Px::opaque(0x0302));
         assert_eq!(g.pixel(0, 0), Px::BLACK);
         assert_eq!(g.tiles().count(), 4 * 3);
+    }
+
+    #[test]
+    fn fill_rect_uses_uniform_tiles_where_it_can() {
+        let mut g = TileGrid::new(300, 200);
+        g.fill_rect(Rect::new(10, 10, 200, 100), Px::WHITE);
+        assert_eq!(g.pixel(10, 10), Px::WHITE);
+        assert_eq!(g.pixel(209, 109), Px::WHITE);
+        assert_eq!(g.pixel(9, 10), Px::TRANSPARENT);
+        assert_eq!(g.pixel(210, 50), Px::TRANSPARENT);
+        assert!(matches!(g.tile(1, 1), Tile::Pixels(_)));
+        g.fill_rect(Rect::new(-50, -50, 1000, 1000), Px::BLACK);
+        assert_eq!(g.pixel_bytes(), 0, "every tile is one color");
+        g.set_pixel(5, 5, Px::WHITE);
+        assert_eq!(g.pixel(5, 5), Px::WHITE);
+        assert_eq!(g.pixel_bytes(), 16384);
     }
 }

@@ -11,7 +11,8 @@ use fude_platform::{
     Canvas, Ctx, CursorShape, Event, Key, KeyInput, MouseButton, OsTheme, ScrollUnit,
 };
 use fude_render::{Color, Rect};
-use sumi_image::{MipGrid, Px, TileGrid};
+use sumi_image::{Document, History, Px};
+use sumi_ops::Composite;
 use sumi_ui::{CanvasImage, CanvasPresenter, CanvasStyle, CanvasView, CpuPresenter};
 
 /// sumi's own accessibility parts, beside the kit's.
@@ -24,32 +25,36 @@ pub mod parts {
 /// Lines of the mouse wheel to logical pixels, when it pans.
 const WHEEL_LINE: f64 = 48.0;
 
-/// An open image: its flattened tiles and their mip chains.
+/// An open image: its history (whose current state is the document) and the composite
+/// the canvas draws.
 pub struct Image {
     pub name: String,
-    pub tiles: TileGrid,
-    pub mips: MipGrid,
+    pub history: History,
+    pub composite: Composite,
 }
 
 impl Image {
     /// A blank canvas of one color: no pixel memory at all.
     pub fn blank(width: u32, height: u32, color: Px) -> Image {
-        let tiles = TileGrid::filled(width, height, color);
-        let mips = sumi_ops::mips::build_grid(&tiles);
+        Image::new("Untitled", Document::new(width, height, color))
+    }
+
+    pub fn new(name: &str, doc: Document) -> Image {
         Image {
-            name: "Untitled".to_owned(),
-            tiles,
-            mips,
+            name: name.to_owned(),
+            composite: Composite::new(&doc),
+            history: History::new("New Image", doc),
         }
     }
 
-    pub fn new(name: &str, tiles: TileGrid) -> Image {
-        let mips = sumi_ops::mips::build_grid(&tiles);
-        Image {
-            name: name.to_owned(),
-            tiles,
-            mips,
-        }
+    /// The document as it is now.
+    pub fn doc(&self) -> &Document {
+        self.history.current()
+    }
+
+    /// Brings the composite up to the current state (after an edit, undo or redo).
+    pub fn sync(&mut self) -> usize {
+        self.composite.update(self.history.current())
     }
 }
 
@@ -83,7 +88,7 @@ pub struct Sumi {
 
 impl Sumi {
     pub fn new(image: Image) -> Sumi {
-        let view = CanvasView::new(image.tiles.width(), image.tiles.height());
+        let view = CanvasView::new(image.doc().width(), image.doc().height());
         Sumi {
             image,
             view,
@@ -270,7 +275,10 @@ impl Sumi {
         if !key.pressed || !key.modifiers.primary() {
             return false;
         }
+        let shift = key.modifiers.shift;
         match key.shortcut_char() {
+            Some("z") if !shift => self.undo(false),
+            Some("z") | Some("y") => self.undo(true),
             Some("0") => self.view.fit(),
             Some("1") => self.zoom_to(1.0),
             Some("=" | "+") => self.zoom_to(self.view.stepped_zoom(1)),
@@ -284,6 +292,17 @@ impl Sumi {
         true
     }
 
+    /// Undoes (or redoes) the last edit.
+    fn undo(&mut self, redo: bool) {
+        let h = &mut self.image.history;
+        if redo {
+            h.redo()
+        } else {
+            h.undo()
+        };
+        self.image.sync();
+    }
+
     pub fn draw(&mut self, canvas: &mut Canvas<'_>, scale: f32) {
         let (w, h) = (canvas.width() as u32, canvas.height() as u32);
         if (w, h) != self.size || scale != self.scale {
@@ -291,8 +310,8 @@ impl Sumi {
         }
         let start = Instant::now();
         let image = CanvasImage {
-            tiles: &self.image.tiles,
-            mips: &self.image.mips,
+            tiles: self.image.composite.tiles(),
+            mips: self.image.composite.mips(),
         };
         self.presenter
             .draw(image, &self.view, canvas, canvas.bounds(), scale);

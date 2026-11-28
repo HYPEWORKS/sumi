@@ -1,6 +1,6 @@
 # sumi (the application)
 
-The binary: it wires the library crates together. For now it opens one image (a blank canvas, or a generated demo), shows it through the CPU presenter with pan and zoom, and has the modes the benchmarks use. Documents, tools, commands, files, settings, hot exit and the single instance come with phases 2 and 3.
+The binary: it wires the library crates together. For now it opens one document (a blank canvas, or a generated 10-layer demo), keeps its history (Ctrl+Z and Ctrl+Y, ready for the edits phase 2 brings), shows its composite through the CPU presenter with pan and zoom, and has the modes the benchmarks use. Documents, tools, commands, files, settings, hot exit and the single instance come with phases 2 and 3.
 
 Dependencies: every sumi library crate, and fude's `fude-kit`, `fude-platform`, `fude-render` and `fude-text`.
 
@@ -8,7 +8,7 @@ Dependencies: every sumi library crate, and fude's `fude-kit`, `fude-platform`, 
 
 ```
 sumi [OPTIONS]
-  --demo        open a generated 24 MP image instead of a blank canvas
+  --demo        open a generated 24 MP, 10-layer image instead of a blank canvas
 ```
 
 - **A blank canvas** is 1920×1080 and white, as MS Paint opens: all uniform tiles, so it holds no pixel memory.
@@ -40,7 +40,7 @@ The window's tree has the canvas (an image, named for the document and its size)
 | `args.rs` | The command line |
 | `app.rs` | The application: the image, the canvas view, input, drawing |
 | `bench_canvas.rs` | `--bench-canvas`: the phase 0 go/no-go |
-| `demo.rs` | The generated 24 MP image for `--demo` and the benchmark |
+| `demo.rs` | The generated 24 MP, 10-layer document for `--demo` and the benchmark |
 
 ## Decisions
 
