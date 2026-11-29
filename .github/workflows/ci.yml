@@ -10,7 +10,7 @@ env:
   RUSTFLAGS: -D warnings
   # sumi uses fude's crates from a checkout next to it (ARCHITECTURE.md, "Open
   # decisions"), until they're taken by git revision.
-  FUDE_REF: fude-kit
+  FUDE_REF: main
 
 defaults:
   run:
@@ -41,7 +41,7 @@ jobs:
           workspaces: sumi
       - name: Format
         if: matrix.os == 'ubuntu-latest'
-        run: cargo fmt --all --check
+        run: cargo fmt --check   # not --all: that also formats ../fude (path dependencies)
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked
       - name: Test

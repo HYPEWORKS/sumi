@@ -9,13 +9,13 @@ use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
-use crate::{Decoded, EncodeOptions, Error, Format, Limits, exif, rgba_rows, tiles_from_rgba};
+use crate::{EncodeOptions, Error, Flat, Limits, exif, rgba_rows, tiles_from_rgba};
 
 fn corrupt(e: impl std::fmt::Debug) -> Error {
     Error::Corrupt(format!("{e:?}"))
 }
 
-pub fn decode(bytes: &[u8], limits: Limits) -> Result<Decoded, Error> {
+pub fn decode(bytes: &[u8], limits: Limits) -> Result<Flat, Error> {
     let options = DecoderOptions::default()
         .jpeg_set_out_colorspace(ColorSpace::RGBA)
         .set_max_width(65535)
@@ -43,14 +43,13 @@ pub fn decode(bytes: &[u8], limits: Limits) -> Result<Decoded, Error> {
     {
         exif::set_orientation(e, 1);
     }
-    Ok(Decoded {
+    Ok(Flat {
         tiles: tiles_from_rgba(w, h, &rgba),
         metadata: Metadata {
             icc: icc.map(Into::into),
             exif: exif_data.map(Into::into),
             text: Vec::new(),
         },
-        format: Format::Jpeg,
     })
 }
 

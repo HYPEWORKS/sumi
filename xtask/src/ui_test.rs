@@ -35,6 +35,7 @@ const TAB: u32 = 0xff09;
 struct Driver {
     conn: RustConnection,
     root: Window,
+    #[allow(dead_code)]
     window: Window,
     origin: (i16, i16),
     /// keysym → (keycode, needs shift)
@@ -203,28 +204,62 @@ impl Drop for App {
     }
 }
 
-/// Layout at scale 1 in a 1280×800 window: the canvas area, and where a 400×300 image
-/// opens (at 100%, centered in it).
-const TOOLBOX: i16 = 56;
+/// Layout at scale 1 in a 1280×800 window: the tabs and options bar above, the toolbox
+/// on the left, the status bar below, and where a 400×300 image opens (at 100%, centered).
+const TABS: i16 = 34;
 const OPTIONS: i16 = 38;
+const TOOLBOX: i16 = 76;
 const STATUS: i16 = 26;
 const W: i16 = 1280;
 const H: i16 = 800;
 const IMAGE: (u32, u32) = (400, 300);
+/// The toolbox: two columns of 29-pixel buttons, 18 tools in 9 rows.
+const TOOLS_END: i16 = TABS + OPTIONS + 6 + 9 * (29 + 4);
+const PRIMARY: (i16, i16) = (19 + 13, TOOLS_END + 10 + 13);
 
 /// Where image pixel (`x`, `y`) is in the window.
 fn at(x: i16, y: i16) -> (i16, i16) {
     let area_w = W - TOOLBOX;
-    let area_h = H - OPTIONS - STATUS;
+    let area_h = H - TABS - OPTIONS - STATUS;
     let left = TOOLBOX + (area_w - IMAGE.0 as i16) / 2;
-    let top = OPTIONS + (area_h - IMAGE.1 as i16) / 2;
+    let top = TABS + OPTIONS + (area_h - IMAGE.1 as i16) / 2;
     (left + x, top + y)
 }
 
 /// Where palette color `i` is in the toolbox (two columns of 18 px swatches).
 fn palette(i: i16) -> (i16, i16) {
-    let top = OPTIONS + 8 + 5 * (40 + 4) + 10 + 26 + 12 + 14;
-    (11 + (i % 2) * 20 + 9, top + (i / 2) * 20 + 9)
+    let top = TOOLS_END + 10 + 26 + 12 + 14;
+    (19 + (i % 2) * 20 + 9, top + (i / 2) * 20 + 9)
+}
+
+/// Launches sumi on `args` with its own settings and session, and waits for a window
+/// whose title mentions `title`.
+fn launch(
+    exe: &Path,
+    dir: &Path,
+    args: &[&Path],
+    conn: &RustConnection,
+    root: Window,
+    title: &str,
+) -> Result<(App, Driver), String> {
+    let app = App(Command::new(exe)
+        .args(args)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .spawn()
+        .map_err(|e| format!("launching {}: {e}", exe.display()))?);
+    let window = wait_window(conn, root, title).ok_or("the window didn't appear")?;
+    sleep(Duration::from_millis(300));
+    conn.set_input_focus(x11rb::protocol::xproto::InputFocus::PARENT, window, 0u32)
+        .map_err(|e| e.to_string())?;
+    let origin = conn
+        .translate_coordinates(window, root, 0, 0)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+    let (conn2, _) = x11rb::connect(None).map_err(|e| format!("no X server: {e}"))?;
+    let d = Driver::new(conn2, root, window, (origin.dst_x, origin.dst_y))?;
+    Ok((app, d))
 }
 
 pub fn run(exe: &Path) -> Result<(), String> {
@@ -244,21 +279,7 @@ pub fn run(exe: &Path) -> Result<(), String> {
 
     let (conn, screen) = x11rb::connect(None).map_err(|e| format!("no X server: {e}"))?;
     let root = conn.setup().roots[screen].root;
-    let mut app = App(Command::new(exe)
-        .arg(&file)
-        .spawn()
-        .map_err(|e| format!("launching {}: {e}", exe.display()))?);
-    let window = wait_window(&conn, root, "ui-test.png").ok_or("the window didn't appear")?;
-    sleep(Duration::from_millis(300));
-    conn.set_input_focus(x11rb::protocol::xproto::InputFocus::PARENT, window, 0u32)
-        .map_err(|e| e.to_string())?;
-    let origin = conn
-        .translate_coordinates(window, root, 0, 0)
-        .map_err(|e| e.to_string())?
-        .reply()
-        .map_err(|e| e.to_string())?;
-    let d = Driver::new(conn, root, window, (origin.dst_x, origin.dst_y))?;
-    let _ = d.window;
+    let (mut app, d) = launch(exe, &dir, &[&file], &conn, root, "ui-test.png")?;
 
     let mut failures = 0;
     // The file on disk once its modification time moves past `after`, decoded.
@@ -272,7 +293,7 @@ pub fn run(exe: &Path) -> Result<(), String> {
                 && let Ok(bytes) = std::fs::read(&file)
                 && let Ok(img) = sumi_codec::decode(&bytes, Limits::default())
             {
-                return Some(img.tiles);
+                return Some(img.document.layer(0).tiles.clone());
             }
             sleep(Duration::from_millis(50));
         }
@@ -296,6 +317,8 @@ pub fn run(exe: &Path) -> Result<(), String> {
         Ok(before)
     };
     let px = |img: &TileGrid, x: i64, y: i64| img.pixel(x, y);
+    let red = Px::opaque(0xED1C24);
+    let green = Px::opaque(0x00FF00);
 
     println!("sumi UI test ({})", file.display());
 
@@ -313,7 +336,6 @@ pub fn run(exe: &Path) -> Result<(), String> {
     );
 
     // Shift+click: a straight line from where the last one ended.
-    d.key(&[], 0xffe1)?; // a lone Shift, so the next press isn't the first the app sees
     {
         let (x, y) = at(100, 80);
         let shift = d.keycode(SHIFT)?.0;
@@ -333,21 +355,18 @@ pub fn run(exe: &Path) -> Result<(), String> {
     d.click_at(rx, ry)?;
     d.drag(1, at(150, 150), &[at(180, 150), at(210, 150), at(250, 150)])?;
     let t = save(&d)?;
-    let red = Px::opaque(0xED1C24);
     check(
         "a brush stroke in the palette's red",
         saved(t).map(|img| px(&img, 200, 150) == red && px(&img, 200, 170) == Px::WHITE),
     );
 
-    // Undo takes the stroke away.
+    // Undo takes the stroke away; redo brings it back.
     d.ctrl('z')?;
     let t = save(&d)?;
     check(
         "Ctrl+Z undoes the stroke",
         saved(t).map(|img| px(&img, 200, 150) == Px::WHITE && px(&img, 50, 10) == Px::BLACK),
     );
-
-    // Redo brings it back.
     d.key(&[CONTROL], 'y' as u32)?;
     let t = save(&d)?;
     check(
@@ -365,6 +384,7 @@ pub fn run(exe: &Path) -> Result<(), String> {
         "X swaps the colors; the right button paints the secondary",
         saved(t).map(|img| px(&img, 200, 150) == Px::WHITE && px(&img, 320, 250) == red),
     );
+    d.key(&[], 'x' as u32)?;
 
     // The eraser makes transparent pixels, which PNG keeps.
     d.key(&[], 'e' as u32)?;
@@ -377,7 +397,7 @@ pub fn run(exe: &Path) -> Result<(), String> {
 
     // The color dialog: type a hex color, Enter, paint with it.
     d.key(&[], 'b' as u32)?;
-    d.click_at(11 + 13, OPTIONS + 8 + 5 * 44 + 10 + 13)?;
+    d.click_at(PRIMARY.0, PRIMARY.1)?;
     sleep(Duration::from_millis(100));
     d.key(&[], TAB)?;
     d.key(&[CONTROL], 'a' as u32)?;
@@ -390,20 +410,128 @@ pub fn run(exe: &Path) -> Result<(), String> {
         saved(t).map(|img| px(&img, 200, 200) == Px::opaque(0x00FF00)),
     );
 
-    // Unsaved changes: quitting asks; "Don't Save" quits without writing.
-    d.drag(1, at(150, 280), &[at(250, 280)])?;
+    // A rectangle selection clips the brush, and Delete erases what's selected.
+    d.key(&[], 's' as u32)?;
+    d.drag(1, at(20, 220), &[at(60, 260), at(80, 290)])?;
+    d.key(&[], 'b' as u32)?;
+    d.drag(1, at(10, 250), &[at(50, 250), at(120, 250)])?;
+    let t = save(&d)?;
+    check(
+        "a rectangle selection clips the brush",
+        saved(t).map(|img| {
+            px(&img, 50, 250) == Px::opaque(0x00FF00) && px(&img, 100, 250) == Px::WHITE
+        }),
+    );
+    d.key(&[], 0xffff)?; // Delete
+    let t = save(&d)?;
+    check(
+        "Delete erases the selection",
+        saved(t).map(|img| px(&img, 50, 250) == Px::TRANSPARENT && px(&img, 100, 250) == Px::WHITE),
+    );
+    d.ctrl('d')?;
+
+    // The fill: a closed pencil square (in the dialog's green), filled inside only.
+    d.key(&[], 'p' as u32)?;
+    d.drag(
+        1,
+        at(200, 20),
+        &[at(240, 20), at(240, 40), at(200, 40), at(200, 20)],
+    )?;
+    d.key(&[], 'f' as u32)?;
+    let (rx, ry) = palette(6);
+    d.click_at(rx, ry)?;
+    d.click_at(at(220, 30).0, at(220, 30).1)?;
+    sleep(Duration::from_millis(200));
+    let t = save(&d)?;
+    check(
+        "the fill fills inside a closed outline only",
+        saved(t).map(|img| {
+            px(&img, 220, 30) == red && px(&img, 250, 30) == Px::WHITE && px(&img, 200, 30) == green
+        }),
+    );
+
+    // The magic wand selects the red square; Backspace fills it with the primary color.
+    d.key(&[], 'm' as u32)?;
+    d.click_at(at(220, 30).0, at(220, 30).1)?;
+    sleep(Duration::from_millis(200));
+    let (bx, by) = palette(14);
+    d.click_at(bx, by)?;
+    d.key(&[], 0xff08)?; // Backspace
+    let t = save(&d)?;
+    let blue = Px::opaque(0x00A2E8);
+    check(
+        "the magic wand selects a region; Backspace fills it",
+        saved(t).map(|img| {
+            px(&img, 220, 30) == blue
+                && px(&img, 250, 30) == Px::WHITE
+                && px(&img, 200, 30) == green
+        }),
+    );
+    d.ctrl('d')?;
+
+    // A rectangle shape, filled, committed with Enter.
+    d.key(&[], 'r' as u32)?;
+    d.drag(1, at(300, 120), &[at(330, 140), at(360, 160)])?;
+    d.key(&[], RETURN)?;
+    let t = save(&d)?;
+    check(
+        "a rectangle shape drawn and committed",
+        saved(t).map(|img| px(&img, 300, 140) == blue && px(&img, 330, 140) == Px::WHITE),
+    );
+
+    // Copy a selection, paste it, drag it somewhere else.
+    d.key(&[], 's' as u32)?;
+    d.drag(1, at(195, 15), &[at(245, 45)])?;
+    d.ctrl('c')?;
+    d.ctrl('v')?;
+    sleep(Duration::from_millis(100));
+    // The paste is at the image's top left (all of it is in view), and moves.
+    d.drag(1, at(10, 10), &[at(50, 100), at(110, 160)])?;
+    d.key(&[], RETURN)?;
+    let t = save(&d)?;
+    check(
+        "copy, paste and move the pasted pixels",
+        saved(t).map(|img| px(&img, 100 + 25, 150 + 15) == blue && px(&img, 220, 30) == blue),
+    );
+    d.ctrl('d')?;
+
+    // Text: typed, then Escape commits it.
+    d.key(&[], 't' as u32)?;
+    d.click_at(at(20, 100).0, at(20, 100).1)?;
+    d.type_text("MM")?;
+    d.key(&[], 0xff1b)?;
+    let t = save(&d)?;
+    check(
+        "text typed with the text tool",
+        saved(t).map(|img| (100..140).any(|y| (20..60).any(|x| px(&img, x, y) == blue))),
+    );
+
+    // A second tab, then back.
+    d.ctrl('n')?;
+    sleep(Duration::from_millis(100));
+    d.key(&[CONTROL], 'w' as u32)?;
+    sleep(Duration::from_millis(100));
+
+    // Hot exit: a change left unsaved, quitting doesn't ask, and it's back next time.
+    d.key(&[], 'p' as u32)?;
+    d.drag(1, at(10, 290), &[at(100, 290)])?;
     let before = std::fs::read(&file).map_err(|e| e.to_string())?;
     d.ctrl('q')?;
-    sleep(Duration::from_millis(200));
-    let asked = app.0.try_wait().ok().flatten().is_none();
-    d.key(&[], 'd' as u32)?;
     let quit = exits(&mut app.0);
     let after = std::fs::read(&file).map_err(|e| e.to_string())?;
     check(
-        "quitting with unsaved changes asks, and Don't Save quits",
-        Some(asked && quit && before == after),
+        "quitting with unsaved changes doesn't ask (hot exit)",
+        Some(quit && before == after),
+    );
+    drop(app);
+    let (app2, d2) = launch(exe, &dir, &[], &conn, root, "ui-test.png")?;
+    let t = save(&d2)?;
+    check(
+        "the unsaved change is back after quitting",
+        saved(t).map(|img| px(&img, 50, 290) == blue),
     );
     let _ = d.move_to(0, 0);
+    drop(app2);
 
     let _ = std::fs::remove_dir_all(&dir);
     if failures > 0 {

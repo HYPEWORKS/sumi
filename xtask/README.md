@@ -20,10 +20,12 @@ Latest (Linux, X11 under Xvfb, a blank 1920×1080 canvas):
 
 | | |
 |---|---|
-| Launch → first frame | 11.6 ms median (11.1 to 12.1) |
+| Launch → first frame | 12.3 ms median (11.7 to 13.1) |
 | of which winit's event loop | 8.2 ms (as in fude: mostly libX11 and xkbcommon reading the Compose table) |
-| the first frame | 1.8 ms: the canvas, the status bar, the options bar and the toolbox (its icons rasterized) |
-| RSS at the first frame | 16.7 MB in a 1280×800 window; 21.3 MB in 1920×1080 (`-- --size 1920x1080`) |
+| the first frame | about 2.5 ms: the canvas, the tab strip with its thumbnail, the options bar, the toolbox (its icons rasterized) and the status bar |
+| RSS at the first frame | 17.2 MB in a 1280×800 window; 21.9 MB in 1920×1080 (`-- --size 1920x1080`) |
+
+The benchmark runs without a session (`--bench-startup` doesn't keep one).
 
 Starting threads before the window opens slows winit's event loop creation by about 5 ms (32 threads started and stopped first), so building the blank canvas's composite and mips stays on one thread: they parallelize only for enough tiles with pixels.
 
@@ -59,7 +61,7 @@ Median and 99th percentile; no move over the budget. About 15,000 pixels are red
 env -u WAYLAND_DISPLAY xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" cargo xtask ui-test
 ```
 
-Drives the real window through X11 under Xvfb (Linux and the BSDs; an X server without a window manager), with fude's XTest driver: it opens a white 400×300 PNG, paints with the pencil (a line, then Shift+click for a straight one), the brush in a palette color, undoes and redoes, swaps the colors and paints with both buttons, erases to transparency, types a color into the color dialog, and quits with unsaved changes through the prompt. After each step it saves with Ctrl+S and checks pixels of the file on disk (9 checks). Positions assume scale 1 and the 1280×800 window.
+Drives the real window through X11 under Xvfb (Linux and the BSDs; an X server without a window manager), with fude's XTest driver, with settings and a session of its own (temporary `XDG_CONFIG_HOME` and `XDG_STATE_HOME`). It opens a white 400×300 PNG and paints with the pencil (a line, then Shift+click for a straight one), the brush in a palette color, undoes and redoes, swaps the colors and paints with both buttons, erases to transparency, and types a color into the color dialog. Then the core tools: a rectangle selection clipping the brush and Delete erasing it, a fill inside a closed outline, the magic wand and Backspace, a rectangle shape, copy, paste and moving the pasted pixels, and text. It opens and closes a tab, then quits with an unsaved change (hot exit: no question), launches again, and checks the change is back. After each step it saves with Ctrl+S and checks pixels of the file on disk (17 checks). Positions assume scale 1 and the 1280×800 window.
 
 ## Other benchmarks
 
@@ -67,8 +69,12 @@ These don't need xtask:
 
 ```sh
 sumi --bench-canvas --headless --size 3840x2160 --scale 2   # sampling only
+sumi --bench-save                                           # sumi's format, backups
 sumi --demo --screenshot out.png --size 2200x1400 --zoom 50  # one frame to PNG
+cargo run --release -p sumi-ops --example bench             # flood fill
 ```
+
+Results: [sumi's format](../crates/sumi-codec/README.md#sumis-format), [flood fill](../crates/sumi-ops/README.md#flood-fill).
 
 ## Modules
 

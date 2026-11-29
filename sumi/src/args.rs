@@ -18,6 +18,8 @@ Development:
   --headless             With --bench-canvas, draw without a window (no presenting)
   --bench-brush          Paint a scripted stroke over the 10-layer image without a window
                          and print the time from each pointer move to a finished frame
+  --bench-save           Write and read the 10-layer image in sumi's format, and write it
+                         again after a stroke, as a hot-exit backup does
   --screenshot <PATH>    Render one frame without a window, save it as PNG, and exit
   --zoom <PERCENT>       With --screenshot, the zoom (default: fit)
   --size <WxH>           Frame size in physical pixels for --bench-canvas and the modes
@@ -34,6 +36,7 @@ pub enum Mode {
     Screenshot(PathBuf),
     BenchCanvas,
     BenchBrush,
+    BenchSave,
 }
 
 #[derive(Debug, PartialEq)]
@@ -74,6 +77,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
             Some("--bench-startup") => out.bench_startup = true,
             Some("--bench-canvas") => out.mode = Mode::BenchCanvas,
             Some("--bench-brush") => out.mode = Mode::BenchBrush,
+            Some("--bench-save") => out.mode = Mode::BenchSave,
             Some("--headless") => out.headless = true,
             Some("--screenshot") => out.mode = Mode::Screenshot(value("--screenshot")?.into()),
             Some("--zoom") => {

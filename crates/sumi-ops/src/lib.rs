@@ -3,7 +3,9 @@
 //! phases land (`ARCHITECTURE.md`, "Effects and adjustments"). No UI dependencies.
 
 pub mod composite;
+pub mod fill;
 pub mod mips;
 pub mod par;
+pub mod transform;
 
 pub use composite::Composite;

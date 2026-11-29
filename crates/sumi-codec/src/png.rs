@@ -6,13 +6,13 @@ use std::io::Cursor;
 
 use sumi_image::{Metadata, Px, TileGrid};
 
-use crate::{Decoded, Error, Format, Limits, is_opaque, rgba_rows, tiles_from_rgba};
+use crate::{Error, Flat, Limits, is_opaque, rgba_rows, tiles_from_rgba};
 
 fn corrupt(e: impl std::fmt::Display) -> Error {
     Error::Corrupt(e.to_string())
 }
 
-pub fn decode(bytes: &[u8], limits: Limits) -> Result<Decoded, Error> {
+pub fn decode(bytes: &[u8], limits: Limits) -> Result<Flat, Error> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     decoder.set_limits(png::Limits {
@@ -75,10 +75,9 @@ pub fn decode(bytes: &[u8], limits: Limits) -> Result<Decoded, Error> {
         }
         png::ColorType::Indexed => return Err(Error::Corrupt("palette not expanded".into())),
     };
-    Ok(Decoded {
+    Ok(Flat {
         tiles: tiles_from_rgba(out.width, out.height, &rgba),
         metadata,
-        format: Format::Png,
     })
 }
 

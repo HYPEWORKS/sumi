@@ -63,8 +63,9 @@ A [`Selection`] is nothing (edits apply everywhere), a rectangle (the fast path:
 
 - **Shapes:** rectangles, and ellipses antialiased from four rows of samples per pixel (their area comes within 0.5% of πab).
 - **Combining** ([`Combine`]): replace, add (the larger coverage), subtract (`min(a, 255 − b)`), intersect (the smaller), tile by tile with empty and full tiles as fast paths. Nothing selected combines as the empty set. A mask that comes out exactly a rectangle becomes one again, and one that selects nothing becomes no selection.
-- **Invert** subtracts from the whole image.
-- *(phase 3)* Polygons (lasso), the magic wand, the outline (marching ants) and floating selections.
+- **Invert** subtracts from the whole image; **translate** moves it by whole pixels (Move Selection).
+- **Polygons** (the lasso), filled by the nonzero rule and antialiased like ellipses.
+- **The outline** (`outline`): the edges between pixels at least half selected and the rest, as horizontal and vertical segments on pixel boundaries, runs joined. Tiles that can't hold an edge (full among full, empty among empty) are skipped, so a big rectangle-ish mask traces quickly. The app draws them dashed.
 
 ## Testing
 

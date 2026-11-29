@@ -1,6 +1,6 @@
-//! Image formats: PNG and JPEG for now (GIF, WebP, BMP, ICO, OpenRaster and sumi's own
-//! format come in phases 3 and 4), with the metadata a file brings kept to be written
-//! back (`ARCHITECTURE.md`, "Files and formats").
+//! Image formats: sumi's own (`.sumi`, every layer as tiles), PNG and JPEG (GIF, WebP,
+//! BMP, ICO and OpenRaster come in phase 4), with the metadata a file brings kept to be
+//! written back (`ARCHITECTURE.md`, "Files and formats").
 //!
 //! Pixels are premultiplied in sumi and straight in files: the conversion happens here
 //! and nowhere else. Decoders read untrusted files, so sizes are checked against limits
@@ -8,30 +8,42 @@
 
 mod exif;
 mod jpeg;
+pub mod native;
 mod png;
 
-use sumi_image::{Metadata, Px, TILE, Tile, TileGrid};
+use sumi_image::{Document, Layer, Metadata, Px, TILE, Tile, TileGrid};
+
+pub use native::TileCache;
 
 /// A file format sumi reads and writes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
+    /// sumi's own: layers, the selection and all.
+    Sumi,
     Png,
     Jpeg,
 }
 
 impl Format {
-    pub const ALL: [Format; 2] = [Format::Png, Format::Jpeg];
+    pub const ALL: [Format; 3] = [Format::Sumi, Format::Png, Format::Jpeg];
 
     pub fn name(self) -> &'static str {
         match self {
+            Format::Sumi => "sumi",
             Format::Png => "PNG",
             Format::Jpeg => "JPEG",
         }
     }
 
+    /// Whether it keeps layers (the others hold one, flattened).
+    pub fn layered(self) -> bool {
+        self == Format::Sumi
+    }
+
     /// File extensions, the usual one first.
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
+            Format::Sumi => &["sumi"],
             Format::Png => &["png"],
             Format::Jpeg => &["jpg", "jpeg", "jpe", "jfif"],
         }
@@ -40,7 +52,7 @@ impl Format {
     /// Whether it keeps transparency (JPEG doesn't: saving flattens onto a color).
     pub fn has_alpha(self) -> bool {
         match self {
-            Format::Png => true,
+            Format::Sumi | Format::Png => true,
             Format::Jpeg => false,
         }
     }
@@ -55,7 +67,9 @@ impl Format {
 
     /// The format a file's first bytes say.
     pub fn detect(bytes: &[u8]) -> Option<Format> {
-        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        if bytes.starts_with(native::MAGIC) {
+            Some(Format::Sumi)
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             Some(Format::Png)
         } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
             Some(Format::Jpeg)
@@ -122,21 +136,80 @@ impl Limits {
     }
 }
 
-/// An image read from a file: one layer of tiles, and what else the file had.
+/// An image read from a file, and the format it was in.
 #[derive(Debug)]
 pub struct Decoded {
+    pub document: Document,
+    pub format: Format,
+}
+
+/// What a flat format's decoder gives: one layer, and what else the file had.
+pub(crate) struct Flat {
     pub tiles: TileGrid,
     pub metadata: Metadata,
-    pub format: Format,
+}
+
+impl Flat {
+    fn document(self, format: Format) -> Decoded {
+        let (w, h) = (self.tiles.width(), self.tiles.height());
+        let mut document =
+            Document::from_layers(w, h, vec![Layer::with_tiles("Background", self.tiles)]);
+        *document.metadata_mut() = self.metadata;
+        Decoded { document, format }
+    }
 }
 
 /// Reads an image file's bytes.
 pub fn decode(bytes: &[u8], limits: Limits) -> Result<Decoded, Error> {
     match Format::detect(bytes) {
-        Some(Format::Png) => png::decode(bytes, limits),
-        Some(Format::Jpeg) => jpeg::decode(bytes, limits),
+        Some(Format::Sumi) => Ok(Decoded {
+            document: native::decode(bytes, limits)?,
+            format: Format::Sumi,
+        }),
+        Some(Format::Png) => Ok(png::decode(bytes, limits)?.document(Format::Png)),
+        Some(Format::Jpeg) => Ok(jpeg::decode(bytes, limits)?.document(Format::Jpeg)),
         None => Err(Error::Unsupported),
     }
+}
+
+/// Writes a document: every layer in sumi's format (with a preview from `composite`, and
+/// compressed tiles kept in `cache` for next time), the flattened `composite` in the others.
+pub fn encode_document(
+    doc: &Document,
+    composite: &TileGrid,
+    format: Format,
+    options: &EncodeOptions,
+    cache: &mut TileCache,
+) -> Result<Vec<u8>, Error> {
+    match format {
+        Format::Sumi => Ok(native::encode(doc, &preview_png(composite), cache)),
+        _ => encode(composite, doc.metadata(), format, options),
+    }
+}
+
+/// The image at most 256 pixels a side, as a PNG: what a `.sumi` file shows first.
+pub fn preview_png(image: &TileGrid) -> Vec<u8> {
+    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+    let scale = (256.0 / w).min(256.0 / h).min(1.0);
+    let (pw, ph) = (
+        ((w * scale).round() as u32).max(1),
+        ((h * scale).round() as u32).max(1),
+    );
+    let small = TileGrid::from_fn(pw, ph, |col, row| {
+        let mut t = Tile::Empty;
+        let px = t.pixels_mut();
+        for y in 0..TILE as u32 {
+            for x in 0..TILE as u32 {
+                let (sx, sy) = (col * TILE as u32 + x, row * TILE as u32 + y);
+                if sx < pw && sy < ph {
+                    let (u, v) = ((f64::from(sx) + 0.5) / scale, (f64::from(sy) + 0.5) / scale);
+                    px[(y * TILE as u32 + x) as usize] = image.pixel(u as i64, v as i64).0;
+                }
+            }
+        }
+        t.demoted()
+    });
+    png::encode(&small, &Metadata::default()).unwrap_or_default()
 }
 
 /// How to write an image.
@@ -167,6 +240,17 @@ pub fn encode(
     match format {
         Format::Png => png::encode(image, metadata),
         Format::Jpeg => jpeg::encode(image, metadata, options),
+        Format::Sumi => {
+            let (w, h) = (image.width(), image.height());
+            let mut doc =
+                Document::from_layers(w, h, vec![Layer::with_tiles("Background", image.clone())]);
+            *doc.metadata_mut() = metadata.clone();
+            Ok(native::encode(
+                &doc,
+                &preview_png(image),
+                &mut TileCache::default(),
+            ))
+        }
     }
 }
 
@@ -264,14 +348,15 @@ mod tests {
         assert_eq!(Format::detect(&bytes), Some(Format::Png));
         let d = decode(&bytes, Limits::default()).unwrap();
         assert_eq!(d.format, Format::Png);
+        let tiles = &d.document.layer(0).tiles;
         for y in 0..90 {
             for x in 0..150 {
                 // Premultiplied → straight → premultiplied is exact for what came from
                 // straight in the first place.
-                assert_eq!(d.tiles.pixel(x, y), img.pixel(x, y), "({x}, {y})");
+                assert_eq!(tiles.pixel(x, y), img.pixel(x, y), "({x}, {y})");
             }
         }
-        assert_eq!(d.metadata, meta);
+        assert_eq!(d.document.metadata(), &meta);
     }
 
     #[test]
@@ -288,20 +373,21 @@ mod tests {
         let bytes = encode(&img, &meta, Format::Jpeg, &options).unwrap();
         assert_eq!(Format::detect(&bytes), Some(Format::Jpeg));
         let d = decode(&bytes, Limits::default()).unwrap();
-        assert_eq!((d.tiles.width(), d.tiles.height()), (150, 90));
+        let tiles = d.document.layer(0).tiles.clone();
+        assert_eq!((tiles.width(), tiles.height()), (150, 90));
         let near = |a: Px, b: Px| {
             (0..3).all(|i| {
                 (i32::from(a.to_straight()[i]) - i32::from(b.to_straight()[i])).abs() <= 12
             })
         };
         let flat = |x, y| img.pixel(x, y).over(Px::WHITE);
-        assert!(near(d.tiles.pixel(80, 70), flat(80, 70)));
+        assert!(near(tiles.pixel(80, 70), flat(80, 70)));
         assert!(
-            near(d.tiles.pixel(25, 25), flat(25, 25)),
+            near(tiles.pixel(25, 25), flat(25, 25)),
             "flattened onto white"
         );
-        assert!(d.tiles.pixel(25, 25).is_opaque());
-        assert_eq!(d.metadata.icc, meta.icc);
+        assert!(tiles.pixel(25, 25).is_opaque());
+        assert_eq!(d.document.metadata().icc, meta.icc);
     }
 
     #[test]

@@ -14,10 +14,13 @@ sumi-codec.workspace = true
 sumi-image.workspace = true
 sumi-ops.workspace = true
 sumi-ui.workspace = true
+fude-buffer.workspace = true
+fude-editor.workspace = true
 fude-kit.workspace = true
 fude-platform.workspace = true
 fude-render.workspace = true
 fude-text.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

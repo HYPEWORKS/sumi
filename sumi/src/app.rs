@@ -17,13 +17,19 @@ use sumi_codec::{EncodeOptions, Format};
 use sumi_image::{Px, Rect as ImageRect};
 use sumi_ui::{
     CanvasImage, CanvasPresenter, CanvasStyle, CanvasView, ColorDialog, ColorEvent, CpuPresenter,
-    Icons, OPTIONS_BAR_HEIGHT, OptionsBar, PALETTE, TOOLBOX_WIDTH, ToolButton, Toolbox,
-    ToolboxEvent, ToolboxState, Which, parts,
+    Icons, OPTIONS_BAR_HEIGHT, OptionsBar, PALETTE, TAB_STRIP_HEIGHT, THUMBNAIL, TOOLBOX_WIDTH,
+    TabEvent, TabInfo, TabStrip, ToolButton, Toolbox, ToolboxEvent, ToolboxState, Which, parts,
 };
 
 use crate::files::{Done, Files, Image, file_name};
+use crate::floating::Floating;
+use crate::hot_exit::HotExit;
+use crate::jobs::{self, Jobs, Output};
 use crate::paint::Painting;
-use crate::tools::{ToolKind, ToolSettings};
+use crate::select::{self, Outline, SelectDrag};
+use crate::shapes::{self, ShapeEdit};
+use crate::text::{TextEdit, TextKey};
+use crate::tools::{Sampling, ToolKind, ToolSettings};
 
 /// Lines of the mouse wheel to logical pixels, when it pans.
 const WHEEL_LINE: f64 = 48.0;
@@ -110,10 +116,23 @@ fn union(a: Rect, b: Rect) -> Rect {
 /// The window's parts, physical pixels.
 #[derive(Clone, Copy, Debug, Default)]
 struct Areas {
+    tabs: Rect,
     options: Rect,
     toolbox: Rect,
     canvas: Rect,
     status: Rect,
+}
+
+/// A drag of the move tools.
+struct Move {
+    /// Where it started, image coordinates.
+    start: (f32, f32),
+    /// Pixels (and the selection with them), or only the selection.
+    pixels: bool,
+    /// Whole pixels moved so far.
+    delta: (i32, i32),
+    /// The document as the move shows it (pixels moved).
+    working: Option<sumi_image::Document>,
 }
 
 /// What a prompt is asking about.
@@ -127,9 +146,19 @@ enum Ask {
 /// What to do once unsaved changes are dealt with.
 #[derive(Clone, Debug)]
 enum Then {
+    /// Quit (or, with more images, ask about the next one).
     Quit,
-    Open(PathBuf),
-    New,
+    /// Close the image in view.
+    Close,
+}
+
+/// An open image while another is in view: everything that belongs to it.
+struct Tab {
+    image: Image,
+    view: CanvasView,
+    unplaced: bool,
+    last_point: Option<(f32, f32)>,
+    floating: Option<Floating>,
 }
 
 pub struct Sumi {
@@ -146,6 +175,16 @@ pub struct Sumi {
     pub primary: Px,
     pub secondary: Px,
     painting: Option<Painting>,
+    /// A selection being dragged out.
+    selecting: Option<SelectDrag>,
+    /// Pixels lifted or pasted, and a move of them (or of the selection) in progress.
+    floating: Option<Floating>,
+    moving: Option<Move>,
+    /// A shape or text still being edited (drawn in the preview, not yet in history).
+    shape: Option<ShapeEdit>,
+    text: Option<TextEdit>,
+    outline: Outline,
+    pub jobs: Jobs,
     /// Where the last stroke ended: Shift+click draws a line from it.
     last_point: Option<(f32, f32)>,
     color_dialog: Option<ColorDialog>,
@@ -154,6 +193,19 @@ pub struct Sumi {
     pub files: Files,
     /// What to do after the save in progress succeeds.
     then_after_save: Option<Then>,
+    /// Quitting asks about unsaved changes (hot exit is off, or couldn't write).
+    quit_asks: bool,
+    /// The open images. The one in view lives in `image`, `view` and the fields beside
+    /// them; its slot here is empty while it is.
+    tabs: Vec<Option<Tab>>,
+    active: usize,
+    /// Each tab's thumbnail: the version it shows, its image and size.
+    thumbs: Vec<Option<(u64, ImageId, i32, i32)>>,
+    tab_strip: TabStrip,
+    /// The session: written after changes, restored at launch.
+    pub hot_exit: HotExit,
+    /// Bytes of history each image may keep (the history budget).
+    pub history_budget: usize,
     /// The window, physical pixels.
     size: (u32, u32),
     scale: f32,
@@ -190,12 +242,26 @@ impl Sumi {
             primary: Px::BLACK,
             secondary: Px::WHITE,
             painting: None,
+            selecting: None,
+            floating: None,
+            moving: None,
+            shape: None,
+            text: None,
+            outline: Outline::default(),
+            jobs: Jobs::default(),
             last_point: None,
             color_dialog: None,
             prompt: None,
             message: None,
             files: Files::default(),
             then_after_save: None,
+            quit_asks: false,
+            tabs: vec![None],
+            active: 0,
+            thumbs: vec![None],
+            tab_strip: TabStrip::default(),
+            hot_exit: HotExit::none(),
+            history_budget: sumi_image::DEFAULT_BUDGET,
             size: (0, 0),
             scale: 1.0,
             areas: Areas::default(),
@@ -228,6 +294,11 @@ impl Sumi {
         self.damage.all();
     }
 
+    /// Shows an error in the status bar (from outside the event loop: startup).
+    pub fn say_now(&mut self, text: &str) {
+        self.say(text.to_owned(), true);
+    }
+
     fn say(&mut self, text: impl Into<String>, error: bool) {
         self.message = Some((
             StatusMessage {
@@ -245,7 +316,13 @@ impl Sumi {
         self.scale = scale;
         let px = |l: f32| (l * scale).round() as i32;
         let (w, h) = (width as i32, height as i32);
-        let options = Rect::new(0, 0, w, px(OPTIONS_BAR_HEIGHT).min(h));
+        let tabs = Rect::new(0, 0, w, px(TAB_STRIP_HEIGHT).min(h));
+        let options = Rect::new(
+            0,
+            tabs.bottom(),
+            w,
+            px(OPTIONS_BAR_HEIGHT).min(h - tabs.bottom()),
+        );
         let status_h = px(STATUS_BAR_HEIGHT);
         let status = Rect::new(0, (h - status_h).max(options.bottom()), w, status_h);
         let toolbox = Rect::new(
@@ -261,6 +338,7 @@ impl Sumi {
             (status.y - options.bottom()).max(1),
         );
         self.areas = Areas {
+            tabs,
             options,
             toolbox,
             canvas,
@@ -326,6 +404,8 @@ impl Sumi {
     pub fn event(&mut self, ctx: &mut Ctx<'_>, event: Event) {
         if self.files.waker.is_none() {
             self.files.waker = Some(ctx.waker());
+            self.jobs.waker = Some(ctx.waker());
+            self.hot_exit.waker = Some(ctx.waker());
         }
         let now = Instant::now();
         match event {
@@ -337,6 +417,14 @@ impl Sumi {
             }),
             Event::Focused(false) => self.space = false,
             Event::Key(key) => self.key(ctx, &key, now),
+            Event::Ime(fude_platform::Ime::Commit(text))
+                if self.text.is_some() && self.color_dialog.is_none() =>
+            {
+                if let Some(t) = &mut self.text {
+                    t.paste(&text, now);
+                }
+                self.preview_live();
+            }
             Event::Ime(ime) => {
                 if let Some(d) = &mut self.color_dialog {
                     d.ime(ime, now);
@@ -358,6 +446,7 @@ impl Sumi {
                     };
                     if let Some(e) = self.options_bar.scroll(x, y, steps) {
                         self.settings.apply(self.tool, e);
+                        self.refresh_live();
                         self.damage.add(self.areas.options);
                         self.move_ring();
                     }
@@ -399,8 +488,19 @@ impl Sumi {
                 }
             }
             Event::DroppedFile(path) => self.open_path(path),
-            Event::Wake => self.collect(ctx),
+            Event::Wake => {
+                self.collect(ctx);
+                self.collect_jobs();
+                let mut images = images_mut(&mut self.image, &mut self.tabs);
+                if let Some(e) = self.hot_exit.collect(&mut images) {
+                    self.say(e, true);
+                }
+            }
             Event::Timer => {
+                if self.hot_exit.due.is_some_and(|at| at <= now) && self.painting.is_none() {
+                    let mut images = images_mut(&mut self.image, &mut self.tabs);
+                    self.hot_exit.start(&mut images, self.active);
+                }
                 if self
                     .message
                     .as_ref()
@@ -426,12 +526,28 @@ impl Sumi {
             ctx.set_title(&title);
             self.title = title;
         }
+        if let Some(t) = &self.text {
+            let ((cx, cy), lh) = t.caret(&self.painter.text);
+            let (sx, sy) = self.view.to_screen(f64::from(cx), f64::from(cy));
+            ctx.set_ime_area(
+                sx as f32,
+                sy as f32,
+                2.0,
+                (f64::from(lh) * self.view.zoom) as f32,
+            );
+        }
+        let images: Vec<&Image> = images_mut(&mut self.image, &mut self.tabs)
+            .into_iter()
+            .map(|i| &*i)
+            .collect();
+        self.hot_exit.changed(&images, now);
+        let hot_due = self.hot_exit.due;
         let message = self.message.as_ref().map(|(_, at)| *at + MESSAGE_FOR);
         let caret = self
             .color_dialog
             .as_ref()
             .map(|_| now + Duration::from_millis(530));
-        ctx.set_timer([message, caret].into_iter().flatten().min());
+        ctx.set_timer([message, caret, hot_due].into_iter().flatten().min());
         if self.damage.any() {
             ctx.request_redraw();
         }
@@ -460,9 +576,16 @@ impl Sumi {
             self.color_event(e);
             return;
         }
+        if self.tab_strip.contains(x, y) {
+            if let Some(e) = self.tab_strip.mouse_down(x, y, button, clicks) {
+                self.tab_event(e);
+            }
+            return;
+        }
         if self.options_bar.contains(x, y) {
             if let Some(e) = self.options_bar.mouse_down(x, y) {
                 self.settings.apply(self.tool, e);
+                self.refresh_live();
                 self.damage.add(self.areas.options);
             }
             return;
@@ -483,12 +606,164 @@ impl Sumi {
             ctx.set_cursor(CursorShape::Grabbing);
             return;
         }
+        let at = self.image_point(x, y);
+        if let Some(kind) = self.tool.shape() {
+            if !matches!(button, MouseButton::Left | MouseButton::Right) {
+                return;
+            }
+            if let Some(e) = &mut self.shape
+                && e.on(self.image.doc())
+                && e.grab(&self.view, (f64::from(x), f64::from(y)), at)
+            {
+                return;
+            }
+            self.commit_live();
+            let (outline, fill) = if button == MouseButton::Left {
+                (self.primary, self.secondary)
+            } else {
+                (self.secondary, self.primary)
+            };
+            let s = &self.settings;
+            let shape = shapes::shape(
+                kind,
+                at,
+                s.shape_width,
+                s.fill_mode,
+                s.shape_antialias,
+                outline,
+                fill,
+            );
+            self.shape = Some(ShapeEdit::new(shape, self.image.doc()));
+            return;
+        }
+        if self.tool == ToolKind::Text {
+            if !matches!(button, MouseButton::Left | MouseButton::Right) {
+                return;
+            }
+            if let Some(t) = &mut self.text
+                && t.on(self.image.doc())
+                && t.bounds(&mut self.painter.text)
+                    .contains(at.0 as i32, at.1 as i32)
+            {
+                t.click(&self.painter.text, at, modifiers.shift);
+                self.damage.add(self.areas.canvas);
+                return;
+            }
+            self.commit_live();
+            let doc = self.image.doc();
+            let l = doc.layer(doc.current());
+            if l.locked || !l.visible {
+                return self.say(
+                    if l.locked {
+                        "The layer is locked"
+                    } else {
+                        "The layer is hidden"
+                    },
+                    true,
+                );
+            }
+            let color = if button == MouseButton::Left {
+                self.primary
+            } else {
+                self.secondary
+            };
+            let s = &self.settings;
+            self.text = Some(TextEdit::new(
+                at,
+                s.text_size,
+                s.text_bold,
+                s.text_antialias,
+                color,
+                doc,
+            ));
+            self.damage.add(self.areas.canvas);
+            return;
+        }
+        if !matches!(self.tool, ToolKind::Pan | ToolKind::Zoom) {
+            self.commit_live();
+        }
         match self.tool {
             ToolKind::Zoom => {
                 let out = button == MouseButton::Right || modifiers.alt;
                 let zoom = self.view.stepped_zoom(if out { -1 } else { 1 });
                 self.view.zoom_at(zoom, f64::from(x), f64::from(y));
                 self.view_changed();
+            }
+            ToolKind::MovePixels | ToolKind::MoveSelection if button == MouseButton::Left => {
+                let pixels = self.tool == ToolKind::MovePixels;
+                let doc = self.image.doc();
+                if pixels {
+                    let l = doc.layer(doc.current());
+                    if l.locked || !l.visible {
+                        self.say(
+                            if l.locked {
+                                "The layer is locked"
+                            } else {
+                                "The layer is hidden"
+                            },
+                            true,
+                        );
+                        return;
+                    }
+                    if !self
+                        .floating
+                        .as_ref()
+                        .is_some_and(|f| f.version == doc.version())
+                    {
+                        self.floating = Floating::lift(doc);
+                    }
+                } else if doc.selection().is_none() {
+                    return;
+                }
+                self.moving = Some(Move {
+                    start: self.image_point(x, y),
+                    pixels,
+                    delta: (0, 0),
+                    working: None,
+                });
+            }
+            tool if tool.selects() && button == MouseButton::Left => {
+                let mode = select::mode_for(modifiers, self.settings.select_mode);
+                self.selecting = Some(SelectDrag::new(tool, self.image_point(x, y), mode));
+            }
+            ToolKind::MagicWand | ToolKind::Fill
+                if matches!(button, MouseButton::Left | MouseButton::Right) =>
+            {
+                let (u, v) = self.image_point(x, y);
+                if u >= 0.0
+                    && v >= 0.0
+                    && u < self.view.image.0 as f32
+                    && v < self.view.image.1 as f32
+                {
+                    let color = if button == MouseButton::Left {
+                        self.primary
+                    } else {
+                        self.secondary
+                    };
+                    self.start_region(
+                        self.tool,
+                        (u as u32, v as u32),
+                        color,
+                        select::mode_for(modifiers, self.settings.select_mode),
+                    );
+                }
+            }
+            ToolKind::ColorPicker if matches!(button, MouseButton::Left | MouseButton::Right) => {
+                let (u, v) = self.image_point(x, y);
+                let source = match self.settings.picker_sampling {
+                    Sampling::Layer => &self.image.doc().layer(self.image.doc().current()).tiles,
+                    Sampling::Image => self.image.composite.tiles(),
+                };
+                let px = sumi_ops::fill::sample(
+                    source,
+                    (u.floor() as i64, v.floor() as i64),
+                    self.settings.picker_size,
+                );
+                match button {
+                    MouseButton::Left => self.primary = px,
+                    _ => self.secondary = px,
+                }
+                self.damage.add(self.areas.toolbox);
             }
             tool if tool.paints() && matches!(button, MouseButton::Left | MouseButton::Right) => {
                 let color = if button == MouseButton::Left {
@@ -545,15 +820,46 @@ impl Sumi {
             let changed = p.to(&mut self.image, at);
             self.damage_image(&changed);
         }
+        if let Some(d) = &mut self.selecting {
+            d.to(at);
+            self.damage.add(self.areas.canvas);
+        }
+        if let Some(e) = &mut self.shape
+            && e.dragging()
+        {
+            e.drag_to(at);
+            self.preview_live();
+        }
+        if let Some(m) = &mut self.moving {
+            let delta = (
+                (at.0 - m.start.0).round() as i32,
+                (at.1 - m.start.1).round() as i32,
+            );
+            if delta != m.delta {
+                m.delta = delta;
+                if m.pixels
+                    && let Some(f) = &self.floating
+                {
+                    let working = f.render((f.offset.0 + delta.0, f.offset.1 + delta.1));
+                    self.image.composite.update(&working);
+                    m.working = Some(working);
+                }
+                self.damage.add(self.areas.canvas);
+            }
+        }
         let (event, hover) = self.options_bar.mouse_move(x, y);
         if let Some(e) = event {
             self.settings.apply(self.tool, e);
+            self.refresh_live();
         }
         if event.is_some() || hover {
             self.damage.add(self.areas.options);
         }
         if self.toolbox.mouse_move(x, y) {
             self.damage.add(self.areas.toolbox);
+        }
+        if self.tab_strip.mouse_move(x, y) {
+            self.damage.add(self.areas.tabs);
         }
         self.update_cursor(ctx);
         self.move_ring();
@@ -574,6 +880,204 @@ impl Sumi {
             self.damage_image(&changed);
             self.last_point = Some(end);
         }
+        if let Some(e) = &mut self.shape
+            && e.dragging()
+            && !e.release()
+        {
+            // A click, not a drag: no shape.
+            self.shape = None;
+            self.composite_back();
+        }
+        if let Some(m) = self.moving.take() {
+            if m.pixels {
+                if let (Some(working), Some(f)) = (m.working, &mut self.floating) {
+                    f.offset = (f.offset.0 + m.delta.0, f.offset.1 + m.delta.1);
+                    self.image.history.push("Move Selected Pixels", working);
+                    f.version = self.image.doc().version();
+                    self.image.sync();
+                }
+            } else if m.delta != (0, 0) {
+                let (w, h) = (self.view.image.0, self.view.image.1);
+                let moved = self
+                    .image
+                    .doc()
+                    .selection()
+                    .translate(m.delta.0, m.delta.1, w, h);
+                self.set_selection("Move Selection", moved);
+            }
+            self.damage.add(self.areas.canvas);
+        }
+        if let Some(d) = self.selecting.take() {
+            let (w, h) = (self.view.image.0, self.view.image.1);
+            let doc = self.image.doc();
+            let selection = if d.is_click() {
+                // A click without a drag deselects (or leaves the selection as it was, when
+                // adding, subtracting or intersecting).
+                match d.mode {
+                    sumi_image::Combine::Replace => sumi_image::Selection::None,
+                    _ => doc.selection().clone(),
+                }
+            } else {
+                doc.selection().combine(&d.shape(w, h), d.mode, w, h)
+            };
+            let name = if d.is_click() { "Deselect" } else { d.name() };
+            self.set_selection(name, selection);
+        }
+    }
+
+    /// Redraws the shape or text being edited into the preview.
+    fn preview_live(&mut self) {
+        let working = if let Some(e) = &self.shape {
+            e.render()
+        } else if let Some(t) = &self.text {
+            t.render(&mut self.painter.text, &mut self.painter.images)
+        } else {
+            return;
+        };
+        self.image.composite.update(&working);
+        self.damage.add(self.areas.canvas);
+    }
+
+    /// The shape or text being edited takes the tool's settings and the colors as they are
+    /// now.
+    fn refresh_live(&mut self) {
+        let s = &self.settings;
+        if let Some(e) = &mut self.shape {
+            e.shape.width = s.shape_width;
+            e.shape.fill_mode = s.fill_mode;
+            e.shape.antialias = s.shape_antialias;
+            e.shape.radius = (s.shape_width * 3.0).max(8.0);
+            e.shape.outline = self.primary;
+            e.shape.fill = self.secondary;
+        }
+        if let Some(t) = &mut self.text {
+            t.size = s.text_size;
+            t.bold = s.text_bold;
+            t.antialias = s.text_antialias;
+            t.color = self.primary;
+        }
+        self.preview_live();
+    }
+
+    /// Commits the shape or text being edited, as one history entry.
+    fn commit_live(&mut self) {
+        let doc = self.image.doc().clone();
+        if let Some(e) = self.shape.take()
+            && e.on(&doc)
+        {
+            self.commit(e.name(), e.render());
+        }
+        if let Some(t) = self.text.take()
+            && t.on(&doc)
+            && !t.is_empty()
+        {
+            let working = t.render(&mut self.painter.text, &mut self.painter.images);
+            self.commit("Text", working);
+        }
+    }
+
+    /// Abandons the shape or text being edited.
+    fn cancel_live(&mut self) {
+        if self.shape.take().is_some() || self.text.take().is_some() {
+            self.composite_back();
+        }
+    }
+
+    /// Replaces the selection, as a history entry.
+    fn set_selection(&mut self, name: &str, selection: sumi_image::Selection) {
+        if select::same(self.image.doc().selection(), &selection) {
+            self.damage.add(self.areas.canvas);
+            return;
+        }
+        let mut doc = self.image.doc().clone();
+        doc.set_selection(selection);
+        self.commit(name, doc);
+    }
+
+    /// Records an edit made outside a stroke: history, the composite, the canvas.
+    fn commit(&mut self, name: &str, doc: sumi_image::Document) {
+        self.image.history.push(name, doc);
+        self.image.sync();
+        self.damage.add(self.areas.canvas);
+    }
+
+    /// Starts the magic wand or a fill at pixel `at`, on a worker.
+    fn start_region(
+        &mut self,
+        tool: ToolKind,
+        at: (u32, u32),
+        color: Px,
+        mode: sumi_image::Combine,
+    ) {
+        let doc = self.image.doc().clone();
+        let layer = doc.current();
+        if tool == ToolKind::Fill {
+            let l = doc.layer(layer);
+            if l.locked || !l.visible {
+                self.say(
+                    if l.locked {
+                        "The layer is locked"
+                    } else {
+                        "The layer is hidden"
+                    },
+                    true,
+                );
+                return;
+            }
+        }
+        let r = if tool == ToolKind::Fill {
+            self.settings.fill
+        } else {
+            self.settings.wand
+        };
+        let source = match r.sampling {
+            Sampling::Layer => doc.layer(layer).tiles.clone(),
+            Sampling::Image => self.image.composite.tiles().clone(),
+        };
+        let version = doc.version();
+        self.jobs.spawn(version, move |cancel| {
+            let mask = sumi_ops::fill::region(&source, at, r.tolerance, r.reach, cancel)?;
+            Some(match tool {
+                ToolKind::Fill => Output::Fill {
+                    layer,
+                    tiles: sumi_ops::fill::paint(
+                        &doc.layer(layer).tiles,
+                        &mask,
+                        color,
+                        255,
+                        doc.selection(),
+                    ),
+                },
+                _ => Output::Wand { mask, mode },
+            })
+        });
+    }
+
+    /// Applies finished fills and wand selections, unless the image changed meanwhile.
+    fn collect_jobs(&mut self) {
+        for done in self.jobs.poll() {
+            self.apply_job(done);
+        }
+    }
+
+    pub(crate) fn apply_job(&mut self, done: jobs::Done) {
+        if done.version != self.image.doc().version() {
+            return;
+        }
+        match done.output {
+            Some(Output::Fill { layer, tiles }) => {
+                let mut doc = self.image.doc().clone();
+                doc.layer_mut(layer).tiles = tiles;
+                self.commit("Fill", doc);
+            }
+            Some(Output::Wand { mask, mode }) => {
+                let (w, h) = (self.view.image.0, self.view.image.1);
+                let shape = sumi_image::Selection::Mask(mask);
+                let selection = self.image.doc().selection().combine(&shape, mode, w, h);
+                self.set_selection("Magic Wand", selection);
+            }
+            None => {}
+        }
     }
 
     fn update_cursor(&self, ctx: &mut Ctx<'_>) {
@@ -584,7 +1088,19 @@ impl Sumi {
             _ if self.panning.is_some() => CursorShape::Grabbing,
             _ if !over => CursorShape::Default,
             _ if self.space || self.tool == ToolKind::Pan => CursorShape::Grab,
-            _ if self.tool.paints() => CursorShape::Crosshair,
+            _ if self.moving.is_some() => CursorShape::Grabbing,
+            _ if self.tool == ToolKind::Text => CursorShape::Text,
+            _ if matches!(self.tool, ToolKind::MovePixels | ToolKind::MoveSelection) => {
+                CursorShape::Move
+            }
+            _ if self.tool.paints() || self.tool.selects() => CursorShape::Crosshair,
+            _ if matches!(
+                self.tool,
+                ToolKind::MagicWand | ToolKind::Fill | ToolKind::ColorPicker
+            ) =>
+            {
+                CursorShape::Crosshair
+            }
             _ => CursorShape::Default,
         });
     }
@@ -634,6 +1150,11 @@ impl Sumi {
     }
 
     fn toolbox_event(&mut self, e: ToolboxEvent, now: Instant) {
+        self.toolbox_event_inner(e, now);
+        self.refresh_live();
+    }
+
+    fn toolbox_event_inner(&mut self, e: ToolboxEvent, now: Instant) {
         match e {
             ToolboxEvent::Tool(i) => self.set_tool(ToolKind::ALL[i]),
             ToolboxEvent::Swap => {
@@ -663,6 +1184,9 @@ impl Sumi {
         if self.painting.is_some() {
             return;
         }
+        if tool != self.tool {
+            self.commit_live();
+        }
         self.tool = tool;
         self.damage.add(self.areas.toolbox);
         self.damage.add(self.areas.options);
@@ -678,6 +1202,7 @@ impl Sumi {
                         Which::Secondary => self.secondary = px,
                     }
                 }
+                self.refresh_live();
                 self.damage.all();
             }
             ColorEvent::Cancel => {
@@ -711,6 +1236,46 @@ impl Sumi {
             self.color_event(e);
             return;
         }
+        if let Some(t) = &mut self.text {
+            let mut copied = None;
+            if key.pressed && key.modifiers.primary() && key.shortcut_char() == Some("v") {
+                if let Some(s) = ctx.clipboard_text() {
+                    t.paste(&s, now);
+                    self.preview_live();
+                }
+                return;
+            }
+            match t.key(key, now, &mut copied) {
+                TextKey::Changed => {
+                    self.preview_live();
+                    if let Some(c) = copied {
+                        ctx.set_clipboard_text(c);
+                    }
+                    return;
+                }
+                TextKey::Moved => {
+                    self.damage.add(self.areas.canvas);
+                    return;
+                }
+                TextKey::Done => {
+                    self.commit_live();
+                    return;
+                }
+                TextKey::Ignored => {
+                    if let Some(c) = copied {
+                        ctx.set_clipboard_text(c);
+                        return;
+                    }
+                }
+            }
+        }
+        if key.pressed && self.shape.is_some() && !key.modifiers.primary() {
+            match key.key {
+                Key::Enter => return self.commit_live(),
+                Key::Escape => return self.cancel_live(),
+                _ => {}
+            }
+        }
         let space = key.key == Key::Character(" ".into());
         if space && !key.modifiers.primary() {
             if !key.repeat {
@@ -728,6 +1293,36 @@ impl Sumi {
                 let changed = p.cancel(&mut self.image);
                 self.damage_image(&changed);
             }
+            if self.selecting.take().is_some() {
+                self.damage.add(self.areas.canvas);
+            }
+            if self.moving.take().is_some() {
+                self.image.sync();
+                self.composite_back();
+            }
+            return;
+        }
+        if m.primary() && matches!(key.shortcut_char(), Some("a" | "d" | "i" | "x" | "v" | "s")) {
+            self.commit_live();
+        }
+        if !m.primary() && self.painting.is_none() && self.selecting.is_none() {
+            if matches!(key.key, Key::Delete | Key::Backspace) {
+                self.commit_live();
+            }
+            match key.key {
+                Key::Delete => return self.erase_selection(),
+                Key::Backspace => return self.fill_selection(),
+                _ => {}
+            }
+        }
+        if m.primary() && key.key == Key::Tab && !self.tabs.is_empty() {
+            let n = self.tabs.len();
+            let next = if m.shift {
+                (self.active + n - 1) % n
+            } else {
+                (self.active + 1) % n
+            };
+            self.switch_tab(next);
             return;
         }
         if m.primary() {
@@ -741,7 +1336,24 @@ impl Sumi {
                 Some("s") => {
                     self.save(ctx);
                 }
-                Some("n") => self.unsaved_then(ctx, Then::New),
+                Some("n") => self.open_image(Image::blank(1920, 1080, Px::WHITE)),
+                Some("w") => self.close_tab(self.active),
+                Some("c") => {
+                    self.copy(ctx, m.shift);
+                }
+                Some("x") => self.cut(ctx),
+                Some("v") if m.shift || m.alt => self.paste_new(ctx),
+                Some("v") => self.paste(ctx),
+                Some("a") => {
+                    let (w, h) = (self.view.image.0, self.view.image.1);
+                    self.set_selection("Select All", sumi_image::Selection::all(w, h));
+                }
+                Some("d") => self.set_selection("Deselect", sumi_image::Selection::None),
+                Some("i") => {
+                    let (w, h) = (self.view.image.0, self.view.image.1);
+                    let inverted = self.image.doc().selection().invert(w, h);
+                    self.set_selection("Invert Selection", inverted);
+                }
                 Some("q") => self.quit(ctx),
                 Some("0") => {
                     self.view.fit();
@@ -761,6 +1373,7 @@ impl Sumi {
             Some("x") => {
                 std::mem::swap(&mut self.primary, &mut self.secondary);
                 self.damage.add(self.areas.toolbox);
+                self.refresh_live();
             }
             Some("[") | Some("]") => {
                 if self
@@ -772,7 +1385,7 @@ impl Sumi {
                 }
             }
             Some(c) => {
-                if let Some(&tool) = ToolKind::ALL.iter().find(|t| t.key() == c) {
+                if let Some(tool) = ToolKind::for_key(c, self.tool) {
                     self.set_tool(tool);
                 }
             }
@@ -780,11 +1393,146 @@ impl Sumi {
         }
     }
 
+    /// Puts the composite back to the current state (a cancelled preview).
+    fn composite_back(&mut self) {
+        let doc = self.image.doc().clone();
+        self.image.composite.update(&doc);
+        self.damage.add(self.areas.canvas);
+    }
+
+    /// Copies the selected pixels of the current layer (with `merged`, of the image), or
+    /// all of it with nothing selected.
+    fn copy(&mut self, ctx: &mut Ctx<'_>, merged: bool) -> bool {
+        let doc = self.image.doc();
+        let source = if merged {
+            self.image.composite.tiles()
+        } else {
+            &doc.layer(doc.current()).tiles
+        };
+        let Some((pixels, _)) = sumi_ops::transform::lift(source, doc.selection()) else {
+            return false;
+        };
+        let rgba = sumi_ops::transform::to_rgba(&pixels);
+        ctx.set_clipboard_image(pixels.width(), pixels.height(), rgba);
+        self.say(
+            format!("Copied {} × {}", pixels.width(), pixels.height()),
+            false,
+        );
+        true
+    }
+
+    fn cut(&mut self, ctx: &mut Ctx<'_>) {
+        if self.copy(ctx, false) {
+            let doc = self.image.doc();
+            let layer = doc.current();
+            if doc.layer(layer).locked {
+                return self.say("The layer is locked", true);
+            }
+            let tiles = match doc.selection() {
+                sumi_image::Selection::None => sumi_image::TileGrid::new(doc.width(), doc.height()),
+                s => sumi_ops::fill::erase(&doc.layer(layer).tiles, s),
+            };
+            let mut doc = doc.clone();
+            doc.layer_mut(layer).tiles = tiles;
+            self.commit("Cut", doc);
+        }
+    }
+
+    /// The clipboard's image as a grid, or a message saying there's none.
+    fn clipboard_grid(&mut self, ctx: &mut Ctx<'_>) -> Option<sumi_image::TileGrid> {
+        match ctx.clipboard_image() {
+            Some((w, h, rgba)) if w > 0 && h > 0 && rgba.len() >= (w * h * 4) as usize => {
+                Some(sumi_ops::transform::from_rgba(w, h, &rgba))
+            }
+            _ => {
+                self.say("There's no image on the clipboard", true);
+                None
+            }
+        }
+    }
+
+    /// Pastes as a floating selection at the top left of what's in view, ready to move.
+    fn paste(&mut self, ctx: &mut Ctx<'_>) {
+        let Some(pixels) = self.clipboard_grid(ctx) else {
+            return;
+        };
+        let doc = self.image.doc();
+        if doc.layer(doc.current()).locked {
+            return self.say("The layer is locked", true);
+        }
+        let a = self.view.area;
+        let (u, v) = self.view.to_canvas(f64::from(a.x), f64::from(a.y));
+        let at = (u.max(0.0).ceil() as i32, v.max(0.0).ceil() as i32);
+        let f = Floating::paste(doc, pixels, at);
+        let working = f.render((0, 0));
+        self.commit("Paste", working);
+        let mut f = f;
+        f.version = self.image.doc().version();
+        self.floating = Some(f);
+        self.set_tool(ToolKind::MovePixels);
+    }
+
+    /// Opens the clipboard's image as a new image.
+    fn paste_new(&mut self, ctx: &mut Ctx<'_>) {
+        // (In a tab of its own.)
+        let Some(pixels) = self.clipboard_grid(ctx) else {
+            return;
+        };
+        let (w, h) = (pixels.width(), pixels.height());
+        let doc = sumi_image::Document::from_layers(
+            w,
+            h,
+            vec![sumi_image::Layer::with_tiles("Background", pixels)],
+        );
+        self.open_image(Image::new("Untitled", doc));
+    }
+
+    /// Delete: the selected pixels of the current layer become transparent.
+    fn erase_selection(&mut self) {
+        let doc = self.image.doc();
+        if doc.selection().is_none() {
+            return;
+        }
+        let layer = doc.current();
+        if doc.layer(layer).locked {
+            return self.say("The layer is locked", true);
+        }
+        let tiles = sumi_ops::fill::erase(&doc.layer(layer).tiles, doc.selection());
+        let mut doc = doc.clone();
+        doc.layer_mut(layer).tiles = tiles;
+        self.commit("Erase Selection", doc);
+    }
+
+    /// Backspace: the selection filled with the primary color.
+    fn fill_selection(&mut self) {
+        let doc = self.image.doc();
+        if doc.selection().is_none() {
+            return;
+        }
+        let layer = doc.current();
+        if doc.layer(layer).locked {
+            return self.say("The layer is locked", true);
+        }
+        let (w, h) = (doc.width(), doc.height());
+        let mask = doc.selection().to_mask(w, h);
+        let tiles = sumi_ops::fill::paint(
+            &doc.layer(layer).tiles,
+            &mask,
+            self.primary,
+            255,
+            &sumi_image::Selection::None,
+        );
+        let mut doc = doc.clone();
+        doc.layer_mut(layer).tiles = tiles;
+        self.commit("Fill Selection", doc);
+    }
+
     /// Undoes (or redoes) the last edit.
     fn undo(&mut self, redo: bool) {
         if self.painting.is_some() {
             return;
         }
+        self.cancel_live();
         let h = &mut self.image.history;
         let name = if redo { h.redo() } else { h.undo() }.map(str::to_owned);
         if let Some(name) = name {
@@ -811,32 +1559,15 @@ impl Sumi {
             file_name: None,
         };
         if let Some(path) = ctx.open_file_dialog(&options) {
-            self.unsaved_then(ctx, Then::Open(path));
+            self.open_path(path);
         }
         self.damage.all();
     }
 
-    /// Opens `path` (asking about unsaved changes first).
+    /// Opens `path` in a tab of its own.
     pub fn open_path(&mut self, path: PathBuf) {
-        if self.image.modified() {
-            self.ask_save_changes(Then::Open(path));
-        } else {
-            self.start_open(path);
-        }
-    }
-
-    fn start_open(&mut self, path: PathBuf) {
         self.say(format!("Opening {}…", file_name(&path)), false);
         self.files.open(path);
-    }
-
-    /// Does `then` now, or after asking about unsaved changes.
-    fn unsaved_then(&mut self, ctx: &mut Ctx<'_>, then: Then) {
-        if self.image.modified() {
-            self.ask_save_changes(then);
-        } else {
-            self.do_then(ctx, then);
-        }
     }
 
     fn ask_save_changes(&mut self, then: Then) {
@@ -854,23 +1585,149 @@ impl Sumi {
 
     fn do_then(&mut self, ctx: &mut Ctx<'_>, then: Then) {
         match then {
-            Then::Quit => ctx.exit(),
-            Then::Open(path) => self.start_open(path),
-            Then::New => {
-                self.replace_image(Image::blank(1920, 1080, Px::WHITE));
-            }
+            Then::Quit => self.quit(ctx),
+            Then::Close => self.remove_tab(self.active),
         }
     }
 
-    fn replace_image(&mut self, image: Image) {
-        self.image = image;
+    /// Shows an image: in place of a new, untouched one in view, otherwise in a new tab.
+    pub fn open_image(&mut self, mut image: Image) {
+        image.history.set_budget(self.history_budget);
+        let untouched = self.image.path.is_none()
+            && !self.image.modified()
+            && self.image.history.current_index() == 0;
+        if untouched && self.painting.is_none() {
+            self.image = image;
+            self.reset_view();
+        } else {
+            self.tabs.push(Some(Tab {
+                view: CanvasView::new(image.doc().width(), image.doc().height()),
+                image,
+                unplaced: true,
+                last_point: None,
+                floating: None,
+            }));
+            self.thumbs.push(None);
+            self.switch_tab(self.tabs.len() - 1);
+        }
+        self.damage.all();
+    }
+
+    /// A new view of the image in view, fitted at the next layout.
+    fn reset_view(&mut self) {
         self.view = CanvasView::new(self.image.doc().width(), self.image.doc().height());
         self.unplaced = true;
         self.last_point = None;
+        self.floating = None;
+        if self.size != (0, 0) {
+            self.layout(self.size.0, self.size.1, self.scale);
+        }
+    }
+
+    /// Brings tab `i` into view.
+    fn switch_tab(&mut self, i: usize) {
+        if i == self.active
+            || i >= self.tabs.len()
+            || self.painting.is_some()
+            || self.moving.is_some()
+            || self.selecting.is_some()
+        {
+            return;
+        }
+        self.commit_live();
+        let Some(mut tab) = self.tabs[i].take() else {
+            return;
+        };
+        std::mem::swap(&mut self.image, &mut tab.image);
+        std::mem::swap(&mut self.view, &mut tab.view);
+        std::mem::swap(&mut self.unplaced, &mut tab.unplaced);
+        std::mem::swap(&mut self.last_point, &mut tab.last_point);
+        std::mem::swap(&mut self.floating, &mut tab.floating);
+        self.tabs[self.active] = Some(tab);
+        self.active = i;
         if self.size != (0, 0) {
             self.layout(self.size.0, self.size.1, self.scale);
         }
         self.damage.all();
+    }
+
+    /// Closes tab `i`, asking first if it has unsaved changes.
+    fn close_tab(&mut self, i: usize) {
+        self.switch_tab(i);
+        if self.active != i {
+            return;
+        }
+        if self.image.modified() {
+            self.ask_save_changes(Then::Close);
+        } else {
+            self.remove_tab(i);
+        }
+    }
+
+    /// Removes tab `i` without asking. The last one gives way to a blank canvas.
+    fn remove_tab(&mut self, i: usize) {
+        if self.tabs.len() == 1 {
+            self.image = Image::blank(1920, 1080, Px::WHITE);
+            self.reset_view();
+            self.damage.all();
+            return;
+        }
+        if i == self.active {
+            let next = if i + 1 < self.tabs.len() {
+                i + 1
+            } else {
+                i - 1
+            };
+            self.switch_tab(next);
+        }
+        self.tabs.remove(i);
+        self.thumbs.remove(i);
+        if self.active > i {
+            self.active -= 1;
+        }
+        self.damage.all();
+    }
+
+    fn tab_event(&mut self, e: TabEvent) {
+        match e {
+            TabEvent::Activate(i) => self.switch_tab(i),
+            TabEvent::Close(i) => self.close_tab(i),
+            TabEvent::New => self.open_image(Image::blank(1920, 1080, Px::WHITE)),
+        }
+    }
+
+    /// Opens images restored from the session in tabs, `active` in view.
+    pub fn restore_tabs(&mut self, images: Vec<Image>, active: usize) {
+        let mut images = images.into_iter();
+        let Some(first) = images.next() else { return };
+        self.image = first;
+        self.image.history.set_budget(self.history_budget);
+        self.tabs = vec![None];
+        self.thumbs = vec![None];
+        self.active = 0;
+        self.reset_view();
+        for mut image in images {
+            image.history.set_budget(self.history_budget);
+            self.tabs.push(Some(Tab {
+                view: CanvasView::new(image.doc().width(), image.doc().height()),
+                image,
+                unplaced: true,
+                last_point: None,
+                floating: None,
+            }));
+            self.thumbs.push(None);
+        }
+        self.switch_tab(active);
+    }
+
+    /// Every tab's image, the one in view included, by index.
+    fn tab_images(&self) -> Vec<&Image> {
+        (0..self.tabs.len())
+            .map(|i| match &self.tabs[i] {
+                Some(t) => &t.image,
+                None => &self.image,
+            })
+            .collect()
     }
 
     fn prompt_chose(&mut self, ctx: &mut Ctx<'_>, i: usize) {
@@ -887,7 +1744,12 @@ impl Sumi {
                         self.then_after_save = None;
                     }
                 }
-                1 => self.do_then(ctx, then),
+                1 => {
+                    if matches!(then, Then::Quit) {
+                        self.image.discarded = true;
+                    }
+                    self.do_then(ctx, then);
+                }
                 _ => {}
             },
             Ask::Lossy { path, format } => {
@@ -903,6 +1765,7 @@ impl Sumi {
     /// Saves where the image came from, or asks where. Returns whether a save started
     /// (or a question about it).
     fn save(&mut self, ctx: &mut Ctx<'_>) -> bool {
+        self.commit_live();
         match (&self.image.path, self.image.format) {
             (Some(path), Some(format)) => {
                 let path = path.clone();
@@ -914,6 +1777,7 @@ impl Sumi {
     }
 
     fn save_as(&mut self, ctx: &mut Ctx<'_>) -> bool {
+        self.commit_live();
         let dir = self
             .image
             .path
@@ -948,7 +1812,7 @@ impl Sumi {
         let layers = self.image.doc().layers().len();
         let transparent = !format.has_alpha() && !is_opaque(self.image.composite.tiles());
         let mut losses = Vec::new();
-        if layers > 1 {
+        if layers > 1 && !format.layered() {
             losses.push(format!("{} keeps one layer: the file gets the {layers} layers flattened (the open image keeps them).", format.name()));
         }
         if transparent {
@@ -978,12 +1842,11 @@ impl Sumi {
             background: self.secondary.over(Px::WHITE),
         };
         self.say(format!("Saving {}…", file_name(&path)), false);
-        let doc = self.image.doc();
-        let tiles = self.image.composite.tiles().clone();
-        let metadata = doc.metadata().clone();
-        let version = doc.version();
+        let doc = self.image.doc().clone();
+        let composite = self.image.composite.tiles().clone();
+        let cache = self.image.cache.clone();
         self.files
-            .save(path, format, tiles, metadata, version, options);
+            .save(path, format, doc, composite, cache, options);
     }
 
     /// Collects finished file jobs.
@@ -994,7 +1857,7 @@ impl Sumi {
                     Ok(decoded) => {
                         let image = Image::opened(&path, decoded);
                         let (w, h) = (image.doc().width(), image.doc().height());
-                        self.replace_image(image);
+                        self.open_image(image);
                         self.say(format!("Opened {} ({w} × {h})", file_name(&path)), false);
                     }
                     Err(e) => self.say(format!("Couldn't open {}: {e}", file_name(&path)), true),
@@ -1021,11 +1884,35 @@ impl Sumi {
         }
     }
 
+    /// Quits: with hot exit, at once, keeping every image for next time; otherwise asking
+    /// about each with unsaved changes in turn.
     fn quit(&mut self, ctx: &mut Ctx<'_>) {
         if self.prompt.is_some() {
             return;
         }
-        self.unsaved_then(ctx, Then::Quit);
+        if self.hot_exit.enabled() && !self.quit_asks {
+            self.commit_live();
+            let mut images = images_mut(&mut self.image, &mut self.tabs);
+            let ok = self.hot_exit.write_now(&mut images, self.active);
+            if ok {
+                ctx.exit();
+                return;
+            }
+            // The session couldn't be written: ask, as without hot exit.
+            self.quit_asks = true;
+            self.say("Couldn't keep the session for next time", true);
+        }
+        let next = self
+            .tab_images()
+            .iter()
+            .position(|i| i.modified() && !i.discarded);
+        match next {
+            Some(i) => {
+                self.switch_tab(i);
+                self.ask_save_changes(Then::Quit);
+            }
+            None => ctx.exit(),
+        }
     }
 
     // --- Drawing ---------------------------------------------------------------------------
@@ -1048,6 +1935,8 @@ impl Sumi {
         if (w, h) != self.size || scale != self.scale {
             self.layout(w, h, scale);
         }
+        // Before the damage is taken: a thumbnail that changed damages the strip.
+        self.update_thumbnails();
         let damage = self.damage.frame(age);
         let regions = damage.clone().unwrap_or_else(|| vec![canvas.bounds()]);
         let start = Instant::now();
@@ -1089,6 +1978,75 @@ impl Sumi {
         p.rect(Rect::new(r.x - one, r.y, one, r.h), edge);
         p.rect(Rect::new(r.right(), r.y, one, r.h), edge);
         p.list.pop_clip();
+        // The selection's outline, and one being dragged out.
+        let doc = self.image.doc();
+        let (w, h) = (doc.width(), doc.height());
+        let segments = self.outline.segments(doc.selection(), w, h);
+        let (dx, dy) = match &self.moving {
+            Some(m) if !m.pixels => m.delta,
+            _ => (0, 0),
+        };
+        select::draw_outline(p, &self.view, a.canvas, segments, dx, dy);
+        if let Some(d) = &self.selecting {
+            let (path, closed) = d.path();
+            select::draw_path(p, &self.view, a.canvas, &path, closed);
+        }
+        // The shape's handles; the text's box, selection and caret.
+        if let Some(e) = &self.shape {
+            let hs = p.px(7.0).max(5);
+            p.list.push_clip(a.canvas);
+            for (_, (u, v)) in e.handles() {
+                let (sx, sy) = self.view.to_screen(f64::from(u), f64::from(v));
+                let r = Rect::new(
+                    sx.round() as i32 - hs / 2,
+                    sy.round() as i32 - hs / 2,
+                    hs,
+                    hs,
+                );
+                p.rect(r, Color::rgb(0x000000));
+                p.rect(
+                    Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2),
+                    Color::rgb(0xFFFFFF),
+                );
+            }
+            p.list.pop_clip();
+        }
+        if let Some(t) = &self.text {
+            let to_screen = |r: sumi_image::Rect| {
+                let (x0, y0) = self.view.to_screen(f64::from(r.x), f64::from(r.y));
+                let (x1, y1) = self
+                    .view
+                    .to_screen(f64::from(r.right()), f64::from(r.bottom()));
+                Rect::new(
+                    x0.round() as i32,
+                    y0.round() as i32,
+                    (x1 - x0).round() as i32,
+                    (y1 - y0).round() as i32,
+                )
+            };
+            p.list.push_clip(a.canvas);
+            for r in t.selection_rects(&p.text) {
+                p.rect(to_screen(r), Color::rgba(0x3388FF, 0x60));
+            }
+            let b = t.bounds(&mut p.text);
+            let pts: Vec<(f32, f32)> = vec![
+                (b.x as f32 - 2.0, b.y as f32 - 2.0),
+                (b.right() as f32 + 2.0, b.y as f32 - 2.0),
+                (b.right() as f32 + 2.0, b.bottom() as f32 + 2.0),
+                (b.x as f32 - 2.0, b.bottom() as f32 + 2.0),
+            ];
+            p.list.pop_clip();
+            select::draw_path(p, &self.view, a.canvas, &pts, true);
+            let ((cx, cy), lh) = t.caret(&p.text);
+            let (sx, sy) = self.view.to_screen(f64::from(cx), f64::from(cy));
+            let h = (f64::from(lh) * self.view.zoom).round() as i32;
+            p.list.push_clip(a.canvas);
+            p.rect(
+                Rect::new(sx.round() as i32, sy.round() as i32, p.px(2.0).max(1), h),
+                p.theme.accent,
+            );
+            p.list.pop_clip();
+        }
         // The brush outline.
         self.ring_at = ring_at;
         if let Some(rr) = self.ring_at {
@@ -1110,6 +2068,22 @@ impl Sumi {
                 .mask(light, rr.x + 3, rr.y + 3, Color::rgba(0xFFFFFF, 0xC0));
             p.list.pop_clip();
         }
+        let titles: Vec<(String, bool)> = self
+            .tab_images()
+            .iter()
+            .map(|i| (i.name.clone(), i.modified()))
+            .collect();
+        let infos: Vec<TabInfo<'_>> = titles
+            .iter()
+            .zip(&self.thumbs)
+            .map(|((title, modified), thumb)| TabInfo {
+                title,
+                modified: *modified,
+                thumbnail: thumb.map(|(_, id, w, h)| (id, w, h)),
+            })
+            .collect();
+        let p = &mut self.painter;
+        self.tab_strip.draw(p, a.tabs, &infos, self.active);
         let tool = self.tool;
         let options = self.settings.options(tool);
         self.options_bar.draw(p, a.options, tool.name(), &options);
@@ -1144,6 +2118,59 @@ impl Sumi {
         }
     }
 
+    /// Remakes the thumbnails of tabs whose image changed: the composite, sampled down to
+    /// the thumbnail's size (a few hundred pixels: the UI thread can afford it).
+    fn update_thumbnails(&mut self) {
+        let side = (THUMBNAIL * self.scale).round().max(4.0) as usize;
+        for i in 0..self.tabs.len() {
+            let image = match &self.tabs[i] {
+                Some(t) => &t.image,
+                None => &self.image,
+            };
+            let version = image.doc().version();
+            if self.thumbs[i].is_some_and(|(v, ..)| v == version) {
+                continue;
+            }
+            let tiles = image.composite.tiles();
+            let (w, h) = (tiles.width() as f64, tiles.height() as f64);
+            let scale = (side as f64 / w).min(side as f64 / h);
+            let (tw, th) = (
+                ((w * scale).round() as usize).max(1),
+                ((h * scale).round() as usize).max(1),
+            );
+            let mut data = vec![0u8; tw * th * 4];
+            for y in 0..th {
+                for x in 0..tw {
+                    let px = tiles.pixel(
+                        ((x as f64 + 0.5) / scale) as i64,
+                        ((y as f64 + 0.5) / scale) as i64,
+                    );
+                    data[(y * tw + x) * 4..][..4].copy_from_slice(&[
+                        px.r(),
+                        px.g(),
+                        px.b(),
+                        px.a(),
+                    ]);
+                }
+            }
+            let bitmap = Bitmap {
+                width: tw as u32,
+                height: th as u32,
+                format: ImageFormat::Rgba,
+                data,
+            };
+            let id = match self.thumbs[i] {
+                Some((_, id, ..)) => {
+                    self.painter.images.replace(id, bitmap);
+                    id
+                }
+                None => self.painter.images.insert(bitmap),
+            };
+            self.thumbs[i] = Some((version, id, tw as i32, th as i32));
+            self.damage.add(self.areas.tabs);
+        }
+    }
+
     fn pixel_under_pointer(&self) -> Option<(u32, u32)> {
         self.pixel_under(self.pointer)
     }
@@ -1152,7 +2179,7 @@ impl Sumi {
 
     pub fn access_tree(&mut self) -> TreeUpdate {
         let mut tree = AccessTree::new();
-        let mut children = Vec::new();
+        let mut children = vec![self.tab_strip.access(&mut tree)];
         children.push(self.options_bar.access(&mut tree, self.tool.name()));
         let active = ToolKind::ALL
             .iter()
@@ -1219,13 +2246,27 @@ impl Sumi {
             self.color_event(e);
             return;
         }
-        if let Some(e) = self.toolbox.access_action(part, request) {
+        if let Some(e) = self.tab_strip.access_action(part, request) {
+            self.tab_event(e);
+        } else if let Some(e) = self.toolbox.access_action(part, request) {
             self.toolbox_event(e, now);
         } else if let Some(e) = self.options_bar.access_action(part, request) {
             self.settings.apply(self.tool, e);
+            self.refresh_live();
             self.damage.add(self.areas.options);
         }
     }
+}
+
+/// Every tab's image, the one in view (`image`) included, by index.
+fn images_mut<'a>(image: &'a mut Image, tabs: &'a mut [Option<Tab>]) -> Vec<&'a mut Image> {
+    let mut active = Some(image);
+    tabs.iter_mut()
+        .map(|slot| match slot {
+            Some(t) => &mut t.image,
+            None => active.take().expect("one slot is the image in view"),
+        })
+        .collect()
 }
 
 /// The status bar: the pixel under the pointer, then the image size and the zoom.

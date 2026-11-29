@@ -39,18 +39,29 @@ pub enum OptionSpec {
         label: &'static str,
         on: bool,
     },
+    /// One of a few, as a row of buttons.
+    Choice {
+        id: u16,
+        label: &'static str,
+        choices: &'static [&'static str],
+        selected: usize,
+    },
 }
 
 impl OptionSpec {
     fn id(&self) -> u16 {
         match self {
-            OptionSpec::Slider { id, .. } | OptionSpec::Toggle { id, .. } => *id,
+            OptionSpec::Slider { id, .. }
+            | OptionSpec::Toggle { id, .. }
+            | OptionSpec::Choice { id, .. } => *id,
         }
     }
 
     fn label(&self) -> &'static str {
         match self {
-            OptionSpec::Slider { label, .. } | OptionSpec::Toggle { label, .. } => label,
+            OptionSpec::Slider { label, .. }
+            | OptionSpec::Toggle { label, .. }
+            | OptionSpec::Choice { label, .. } => label,
         }
     }
 }
@@ -60,6 +71,7 @@ impl OptionSpec {
 pub enum OptionEvent {
     Set(u16, f32),
     Toggle(u16),
+    Choose(u16, usize),
 }
 
 #[derive(Default)]
@@ -68,6 +80,8 @@ pub struct OptionsBar {
     specs: Vec<OptionSpec>,
     /// Per option: the whole control, and for a slider its track.
     rects: Vec<(Rect, Rect)>,
+    /// Per choice option, its buttons.
+    buttons: Vec<Vec<Rect>>,
     dragging: Option<usize>,
     hover: Option<usize>,
 }
@@ -130,6 +144,10 @@ impl OptionsBar {
                 self.dragging = Some(i);
                 self.slider_value(i, x)
             }
+            OptionSpec::Choice { id, .. } => self.buttons[i]
+                .iter()
+                .position(|r| r.contains(x as i32, y as i32))
+                .map(|k| OptionEvent::Choose(*id, k)),
         }
     }
 
@@ -193,7 +211,9 @@ impl OptionsBar {
         let w = p.text(tool, &style, x, baseline, t.chrome_text);
         x += w + p.px(24.0) as f32;
         self.rects.clear();
+        self.buttons.clear();
         for (i, spec) in specs.iter().enumerate() {
+            let mut buttons = Vec::new();
             let start = x;
             let label_w = p.text(spec.label(), &style, x, baseline, t.chrome_text_muted);
             x += label_w + p.px(8.0) as f32;
@@ -256,7 +276,39 @@ impl OptionsBar {
                     x += s as f32;
                     r
                 }
+                OptionSpec::Choice {
+                    choices, selected, ..
+                } => {
+                    let bh = p.px(24.0);
+                    let y = area.y + (area.h - bh) / 2;
+                    let small = p.style(12.0);
+                    let start_x = x;
+                    for (k, c) in choices.iter().enumerate() {
+                        let bw = (p.measure(c, &small) + p.px(16.0) as f32).ceil() as i32;
+                        let r = Rect::new(x as i32, y, bw, bh);
+                        let on = k == *selected;
+                        p.rect(r, if on { t.selection } else { t.button_bg });
+                        if on {
+                            p.rect(
+                                Rect::new(r.x, r.bottom() - p.px(2.0), r.w, p.px(2.0)),
+                                t.accent,
+                            );
+                        }
+                        let bl = p.center_baseline(y, bh, &small);
+                        p.text(
+                            c,
+                            &small,
+                            (r.x + p.px(8.0)) as f32,
+                            bl,
+                            if on { t.text } else { t.chrome_text },
+                        );
+                        buttons.push(r);
+                        x += bw as f32 + p.px(2.0) as f32;
+                    }
+                    Rect::new(start_x as i32, area.y, (x - start_x) as i32, area.h)
+                }
             };
+            self.buttons.push(buttons);
             let control = Rect::new(start as i32, area.y, (x - start).ceil() as i32, area.h);
             self.rects.push((control, track));
             x += p.px(22.0) as f32;
@@ -292,6 +344,18 @@ impl OptionsBar {
                     n.set_toggled(if *on { Toggled::True } else { Toggled::False });
                     n
                 }
+                OptionSpec::Choice {
+                    label,
+                    choices,
+                    selected,
+                    ..
+                } => {
+                    let mut n = access::labeled(Role::ComboBox, label, *r);
+                    n.set_value(choices.get(*selected).copied().unwrap_or(""));
+                    n.add_action(Action::Increment);
+                    n.add_action(Action::Decrement);
+                    n
+                }
             };
             children.push(tree.push(Part::App(parts::OPTION, i), node));
         }
@@ -306,6 +370,27 @@ impl OptionsBar {
         };
         match (self.specs.get(i)?, request.action) {
             (OptionSpec::Toggle { id, .. }, Action::Click) => Some(OptionEvent::Toggle(*id)),
+            (
+                OptionSpec::Choice {
+                    id,
+                    choices,
+                    selected,
+                    ..
+                },
+                Action::Increment,
+            ) => Some(OptionEvent::Choose(*id, (selected + 1) % choices.len())),
+            (
+                OptionSpec::Choice {
+                    id,
+                    choices,
+                    selected,
+                    ..
+                },
+                Action::Decrement,
+            ) => Some(OptionEvent::Choose(
+                *id,
+                (selected + choices.len() - 1) % choices.len(),
+            )),
             (
                 OptionSpec::Slider {
                     id,

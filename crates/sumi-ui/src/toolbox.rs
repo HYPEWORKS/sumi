@@ -11,8 +11,8 @@ use sumi_image::Px;
 use crate::icons::{Icon, Icons};
 use crate::parts;
 
-/// The toolbox's width, logical pixels.
-pub const TOOLBOX_WIDTH: f32 = 56.0;
+/// The toolbox's width, logical pixels: two columns of tools.
+pub const TOOLBOX_WIDTH: f32 = 76.0;
 
 /// A tool's button.
 #[derive(Clone, Debug)]
@@ -176,14 +176,21 @@ impl Toolbox {
             Rect::new(area.right() - p.px(1.0), area.y, p.px(1.0), area.h),
             t.border,
         );
-        let pad = p.px(8.0);
-        let button = area.w - 2 * pad - p.px(1.0);
+        let pad = p.px(6.0);
+        let gap = p.px(4.0);
+        let button = (area.w - 2 * pad - gap - p.px(1.0)) / 2;
         let icon = p.px(20.0) as u32;
         self.tools.clear();
         self.labels = tools.iter().map(|b| b.label.clone()).collect();
-        let mut y = area.y + pad;
+        let top = area.y + pad;
         for (i, b) in tools.iter().enumerate() {
-            let r = Rect::new(area.x + pad, y, button, button);
+            let (cx, cy) = (i as i32 % 2, i as i32 / 2);
+            let r = Rect::new(
+                area.x + pad + cx * (button + gap),
+                top + cy * (button + gap),
+                button,
+                button,
+            );
             let on = i == active;
             if on {
                 p.rect(r, t.selection);
@@ -201,8 +208,8 @@ impl Toolbox {
                 color,
             );
             self.tools.push(r);
-            y += button + p.px(4.0);
         }
+        let mut y = top + tools.len().div_ceil(2) as i32 * (button + gap);
         // The two colors, overlapping, with the swap button at their corner.
         y += p.px(10.0);
         let sw = p.px(26.0);

@@ -17,3 +17,7 @@ pub const COLOR_DIALOG: u16 = 7;
 pub const COLOR_SLIDER: u16 = 8;
 /// A dialog's OK (0) and Cancel (1).
 pub const DIALOG_BUTTON: u16 = 9;
+pub const TABS: u16 = 10;
+/// Tab `i`, and its close button.
+pub const TAB: u16 = 11;
+pub const TAB_CLOSE: u16 = 12;

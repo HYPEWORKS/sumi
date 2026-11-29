@@ -8,9 +8,18 @@ mod app;
 mod args;
 mod bench_brush;
 mod bench_canvas;
+mod bench_save;
+mod config;
 mod demo;
 mod files;
+mod floating;
+mod hot_exit;
+mod jobs;
 mod paint;
+mod select;
+mod session;
+mod shapes;
+mod text;
 mod tools;
 
 use std::path::Path;
@@ -47,6 +56,7 @@ fn main() -> ExitCode {
         Mode::BenchCanvas if args.headless => bench_canvas::headless(&args),
         Mode::BenchCanvas => bench_canvas::window(&args),
         Mode::BenchBrush => bench_brush::run(&args),
+        Mode::BenchSave => bench_save::run(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -124,7 +134,32 @@ fn run_window(args: &Args, started: Instant) -> Result<(), String> {
         marks: vec![],
         first_frame: None,
     });
-    let app = Sumi::new(initial_image(args)?);
+    let (config, problems) = config::Config::load();
+    let mut app = Sumi::new(Image::blank(1920, 1080, Px::WHITE));
+    app.history_budget = config.history_mb << 20;
+    app.image.history.set_budget(app.history_budget);
+    // The session, unless measuring startup or another sumi has it.
+    if config.hot_exit && !args.bench_startup && !args.demo {
+        app.hot_exit = hot_exit::HotExit::new(config::state_dir());
+        if let Some(state) = app.hot_exit.state.clone() {
+            let (images, active, problems) = hot_exit::restore(&state);
+            app.restore_tabs(images, active);
+            if let Some(p) = problems.first() {
+                app.say_now(p);
+            }
+        }
+    }
+    if args.demo || !args.files.is_empty() {
+        let image = initial_image(args)?;
+        app.open_image(image);
+        for path in args.files.iter().skip(1) {
+            let decoded = files::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            app.open_image(Image::opened(path, decoded));
+        }
+    }
+    if let Some(p) = problems.first() {
+        app.say_now(p);
+    }
     if let Some(b) = &mut startup {
         b.mark("image-ready");
     }

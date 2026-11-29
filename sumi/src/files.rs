@@ -4,10 +4,11 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 use fude_platform::Waker;
-use sumi_codec::{Decoded, EncodeOptions, Format, Limits};
-use sumi_image::{Document, History, Layer, Metadata, Px, TileGrid};
+use sumi_codec::{Decoded, EncodeOptions, Format, Limits, TileCache};
+use sumi_image::{Document, History, Px, TileGrid};
 use sumi_ops::Composite;
 
 /// An open image: its history (whose current state is the document), the composite the
@@ -21,6 +22,13 @@ pub struct Image {
     pub composite: Composite,
     /// The version last saved or opened; `None` for a new image.
     saved: Option<u64>,
+    /// Its unsaved changes were let go ("Don't Save" while quitting).
+    pub discarded: bool,
+    /// Compressed tiles kept between saves and backups in sumi's format.
+    pub cache: Arc<Mutex<TileCache>>,
+    /// The name of its backup in the session, once it has one, and the version backed up.
+    pub backup: Option<String>,
+    pub backed_up: Option<u64>,
 }
 
 impl Image {
@@ -37,20 +45,39 @@ impl Image {
             composite: Composite::new(&doc),
             history: History::new("New Image", doc),
             saved: None,
+            discarded: false,
+            cache: Arc::default(),
+            backup: None,
+            backed_up: None,
         }
     }
 
     /// An image read from `path`.
     pub fn opened(path: &Path, decoded: Decoded) -> Image {
-        let (w, h) = (decoded.tiles.width(), decoded.tiles.height());
-        let mut doc =
-            Document::from_layers(w, h, vec![Layer::with_tiles("Background", decoded.tiles)]);
-        *doc.metadata_mut() = decoded.metadata;
-        let mut image = Image::new(&file_name(path), doc);
+        let mut image = Image::new(&file_name(path), decoded.document);
         image.history = History::new("Open Image", image.history.current().clone());
         image.path = Some(path.to_owned());
         image.format = Some(decoded.format);
         image.saved = Some(image.doc().version());
+        image
+    }
+
+    /// An image brought back from a session backup: as it was, unsaved changes and all.
+    pub fn restored(
+        name: &str,
+        doc: Document,
+        path: Option<PathBuf>,
+        format: Option<Format>,
+        backup: String,
+    ) -> Image {
+        let mut image = Image::new(name, doc);
+        image.history = History::new("Restored", image.history.current().clone());
+        image.path = path;
+        image.format = format;
+        // Different from any version: it has unsaved changes until it's saved.
+        image.saved = Some(0);
+        image.backed_up = Some(image.doc().version());
+        image.backup = Some(backup);
         image
     }
 
@@ -149,20 +176,24 @@ impl Files {
         });
     }
 
-    /// Encodes the composite (a snapshot: the image can change meanwhile) and writes it.
+    /// Encodes the document (a snapshot: the image can change meanwhile) and writes it.
+    #[allow(clippy::too_many_arguments)]
     pub fn save(
         &mut self,
         path: PathBuf,
         format: Format,
-        image: TileGrid,
-        metadata: Metadata,
-        version: u64,
+        doc: Document,
+        composite: TileGrid,
+        cache: Arc<Mutex<TileCache>>,
         options: EncodeOptions,
     ) {
+        let version = doc.version();
         self.spawn(move || {
-            let result = sumi_codec::encode(&image, &metadata, format, &options)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| write_atomic(&path, &bytes).map_err(|e| e.to_string()));
+            let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            let result =
+                sumi_codec::encode_document(&doc, &composite, format, &options, &mut cache)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| write_atomic(&path, &bytes).map_err(|e| e.to_string()));
             Done::Saved {
                 path,
                 format,

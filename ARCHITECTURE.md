@@ -4,7 +4,7 @@
 
 A cross-platform paint program that sits between MS Paint and Paint.NET. It should start instantly, respond instantly at any image size, use little memory, and look and feel polished on every platform.
 
-> Status: phases 0 to 2 done: the `fude-kit` split and the CPU presenter (a go on Linux); the image model (layers, document tree, history, selection masks, blend modes, the composite cache); and painting: the brush engine, pencil, brush and eraser, colors and the color dialog, PNG and JPEG, the toolbox and options bar, with partial redraws. A usable MS Paint. Next: phase 3, the core tools. Last updated 2026-11-28.
+> Status: phases 0 to 3 done: the `fude-kit` split and the CPU presenter (a go on Linux); the image model (layers, document tree, history, selection masks, blend modes, the composite cache); painting (the brush engine, colors, PNG and JPEG, the toolbox and options bar, partial redraws); and the core tools: selections and floating selections, shapes, text, fill, the magic wand, the color picker, the clipboard, tabs, sumi's own format and hot exit. Next: phase 4, the Paint.NET parts. Last updated 2026-11-28.
 >
 > This is the high-level design: goals, how the system fits together, and the decisions that cut across crates. Each crate's README has its own design, measurements and decisions ([Crates](#crates)). Parts that aren't built yet are *(planned)* until their phase lands.
 
@@ -34,17 +34,17 @@ A cross-platform paint program that sits between MS Paint and Paint.NET. It shou
 
 | Metric | Target | Measured |
 |---|---|---|
-| Launch → first frame, warm cache | < 40 ms | 11.6 ms median (Linux, X11), a blank canvas with the toolbox and options bar |
+| Launch → first frame, warm cache | < 40 ms | 12.3 ms median (Linux, X11), a blank canvas with the tabs, toolbox and options bar |
 | Launch → first frame, cold | < 150 ms | |
-| Idle RAM, blank 1920×1080 canvas, 1080p window | < 30 MB | 21.3 MB (Linux, X11; RSS at the first frame) |
+| Idle RAM, blank 1920×1080 canvas, 1080p window | < 30 MB | 21.9 MB (Linux, X11; RSS at the first frame) |
 | Open a 24 MP JPEG → first screen | < 100 ms (a downscaled preview) | |
 | Open a 24 MP JPEG → fully loaded and editable | < 500 ms | |
 | RAM for an open, unedited image | ≈ 1.1 × its decoded RGBA size (96 MB for 6000×4000) | |
 | Pointer move → frame submitted, painting | < 4 ms of sumi's own work at 4K, 10 layers | 0.31 ms median, 1.09 ms p99 (16 cores); 0.25 / 0.75 ms on 8 ([xtask](xtask/README.md#brush-benchmark)) |
 | Pan and zoom, 24 MP, 10 layers | 120 Hz at 4K on Linux and Windows; 5K Retina measured ([Rendering](#rendering)) | Linux, X11: 4K 3.3 ms median, 5.8 ms p99, none of 360 frames over 8.3 ms (16 cores); 8 cores: 4.0 / 10.5 ms, 27 of 360 over ([sumi-ui](crates/sumi-ui/README.md#performance)). Ten layers cost the same as one: the presenter reads the composite cache (21 ms to build for the benchmark document) |
-| Flood fill of a 4000×4000 region | < 50 ms | |
+| Flood fill of a 4000×4000 region | < 50 ms | 14 ms, finding the region and painting it (21 ms when every tile has a hole); the same on 8 cores ([sumi-ops](crates/sumi-ops/README.md#flood-fill)) |
 | Idle CPU | 0 % | 0 CPU ticks over 5 s |
-| Release binary | < 12 MB | 8.5 MB (Linux x86-64), with PNG and JPEG |
+| Release binary | < 12 MB | 9.4 MB (Linux x86-64), with sumi's format, PNG, JPEG, shapes, text and images on the clipboard (0.1 MB of that) |
 
 Measured on the same machines as fude, with the same caveat: a fast desktop (16 cores) is a best case, so laptop and per-platform numbers follow. `SUMI_THREADS` limits sampling to fewer cores to estimate a laptop.
 
@@ -107,10 +107,10 @@ Dependencies point downward only. `sumi-image`, `sumi-brush`, `sumi-ops` and `su
 |---|---|---|
 | `fude-render` | As is | Done: `Canvas::pixels_mut`, so the presenter samples straight into the frame and the chrome's draw list is rasterized over it (instead of the planned blit command; [Decision log](#decision-log)). Damage-rect rasterizing, which `rasterize` already accepts, gets used for real. |
 | `fude-text` | As is | None expected. The text tool shapes with it, so CJK, fallback and emoji come for free. |
-| `fude-platform` | As is | Done: pinch gestures (`Event::Pinch`, macOS; elsewhere pinches arrive as Ctrl+scroll), cursor shapes for a canvas, and present with damage (`App::draw_damaged`, told the buffer's age). To do: image data on the clipboard; later, pen input ([Risks](#risks)). |
+| `fude-platform` | As is | Done: pinch gestures (`Event::Pinch`, macOS; elsewhere pinches arrive as Ctrl+scroll), cursor shapes for a canvas, present with damage (`App::draw_damaged`, told the buffer's age), and images on the clipboard behind a `clipboard-images` feature only sumi turns on (arboard's image support: 0.1 MB of sumi's binary). Later, pen input ([Risks](#risks)). |
 | `fude-ui` | Split | The generic parts (tokens, widgets, menus, command palette, prompts, accessibility tree helpers) move into a new `fude-kit` crate that both apps use. The editor view, tabs and find bar stay in `fude-ui`. |
 
-The split is done in the fude repo first, as phase 0's first change, and fude must pass its own tests and budgets afterwards. *Done* (on fude's `fude-kit` branch): fude's 209 tests and its UI test pass, startup and frame times are unchanged, and its binary is 4 KB larger. Menus are generic over the app's action type, and each app numbers its own widgets' accessibility ids (`Part::App`). sumi depends on fude's crates by path for now, by git revision once the split is pushed ([Open decisions](#open-decisions)).
+The split is done in the fude repo first, as phase 0's first change, and fude must pass its own tests and budgets afterwards. *Done* (merged into fude's main): fude's 209 tests and its UI test pass, startup and frame times are unchanged, and its binary is 4 KB larger. Menus are generic over the app's action type, and each app numbers its own widgets' accessibility ids (`Part::App`). sumi depends on fude's crates by path for now ([Open decisions](#open-decisions)).
 
 ## The image model
 
@@ -449,7 +449,7 @@ Generated from the command table where possible, so a new command becomes an MCP
 | 0. Skeleton and budgets *(done)* | Split `fude-kit` out of `fude-ui` (fude passes its tests and budgets afterwards); the sumi workspace; a window showing a tiled canvas with pan and zoom through the CPU presenter; `--bench-startup`, `--bench-canvas`; CI. **Go/no-go on CPU presenting per platform:** go on Linux; Windows and macOS report from CI. |
 | 1. Image model *(done)* | `sumi-image`: tiles, copy-on-write, the document tree, history with its budget, selection masks, blend modes; property tests and fuzzing. Plus the composite cache (`sumi-ops`) and a 10-layer benchmark document. |
 | 2. Painting *(done)* | `sumi-brush`: dab engine, stroke buffer, pencil, brush, eraser; colors and the color dialog; PNG and JPEG; the toolbox and options bar. A usable MS Paint. Plus partial redraws (present with damage), atomic saves, and the UI test. |
-| 3. Core tools | Selections and floating selections, shapes, text, fill, magic wand, color picker, clipboard, tabs, the native format, hot exit. |
+| 3. Core tools *(done)* | Selections and floating selections, shapes, text, fill, magic wand, color picker, clipboard, tabs, the native format, hot exit. Floating selections move by whole pixels; scaling and rotating them come with phase 4. |
 | 4. Paint.NET parts | Layers and the layers panel, the history panel, adjustments and effects with previews, external filters, resize, rotate, crop, OpenRaster, GIF, WebP, BMP, ICO. |
 | 5. Large images and polish | Mips, previews while loading, budgets on the large-image corpus, accessibility, the GPU presenter if phase 0 called for it. |
 | 6. Release | Packaging as fude does it: macOS bundle and notarization, Windows portable build and installer, Linux AppImage and Flatpak. |
@@ -478,11 +478,11 @@ To evaluate for sumi, each for startup, RAM and binary size when introduced:
 
 | Crate | Purpose | Used in |
 |---|---|---|
-| `tiny-skia` | Antialiased paths for shapes | sumi-brush |
-| `lz4_flex` | Compressing old history tiles | sumi-image |
-| `zstd` (or `ruzstd` + a pure-Rust encoder) | Native-format tile chunks | sumi-codec |
-| `png` / `zune-png` | PNG | sumi-codec |
-| `zune-jpeg`, `jpeg-encoder` | JPEG | sumi-codec |
+| `tiny-skia` (in use, without its PNG feature) | Antialiased paths for shapes | sumi-brush |
+| `lz4_flex` | Compressing old history tiles (deferred) | sumi-image |
+| `ruzstd` (in use: its fastest level, about zstd level 1) | Native-format tile chunks | sumi-codec |
+| `png` (in use) | PNG | sumi-codec |
+| `zune-jpeg`, `jpeg-encoder` (in use) | JPEG | sumi-codec |
 | `gif` | GIF | sumi-codec |
 | `image-webp` | WebP | sumi-codec |
 | `fast_image_resize` | SIMD resampling | sumi-ops |
@@ -498,7 +498,7 @@ Defaults taken so work can start; each can be revisited.
 
 | Decision | Default | Alternative |
 |---|---|---|
-| Repository | A new `HYPEWORKS/sumi` repo depending on fude's crates by git revision. Until fude's `fude-kit` branch is pushed, by path to a checkout of fude next to sumi's (CI checks out both) | A monorepo with fude, so a `fude-kit` change can't break one app without the other noticing. Easy to move to later |
+| Repository | A new `HYPEWORKS/sumi` repo depending on fude's crates by git revision. For now by path, to a checkout of fude next to sumi's (CI checks out fude's main beside it), while sumi still needs changes in fude | A monorepo with fude, so a `fude-kit` change can't break one app without the other noticing. Easy to move to later |
 | Pen pressure | v1.x | v1, which pulls tablet input into phase 2 |
 | Native format | `.sumi` (tiled, fast, incremental), with OpenRaster for interop | OpenRaster as the only layered format: simpler, but saves are slower on large images |
 | Name | sumi | |
@@ -523,4 +523,5 @@ Defaults taken so work can start; each can be revisited.
 | 2026-11-28 | A layer's tiles are a persistent grid: chunks of 16×16 tiles behind `Arc`s, so a snapshot is one reference count and an edit copies at most the chunk list and one chunk of tile handles. |
 | 2026-11-28 | Phase 1: the history budget limits only what past states hold beyond the current image (counting the image itself would drop undo steps without freeing memory); lz4 compression of old history tiles is deferred until a measured session needs it. |
 | 2026-11-28 | Phase 2: a stroke previews through a working copy of the document and the composite cache, the same path as every edit; frames draw only what changed (the platform reports the buffer's age, and presents the damage). Painting costs 1.1 ms p99 from pointer to frame at 4K over 10 layers. The color dialog lives in sumi-ui until fude needs one; tool icons are drawn from shapes, not shipped. |
+| 2026-11-28 | Phase 3: the native format's tiles are zstd through `ruzstd` (pure Rust, its fastest level), after a byte delta per channel; backups and saves reuse compressed tiles by storage, so a backup after a stroke costs what the stroke touched (24 ms against 94 ms for the whole 24 MP, 10-layer document). The selection outline doesn't march, to keep idle CPU at zero. The text tool uses the bundled monospace font, so fude-editor's own layout places its caret. Tabs swap the image in view into the app's fields. Images on the clipboard cost 0.1 MB, measured, so arboard's image support was adopted. |
 | 2026-11-28 | MCP as a stretch goal, in a separate `sumi-mcp` binary: headless over the library crates, or attached to a running sumi through the single-instance channel, with every edit an ordinary, labeled history entry. Hand-written JSON-RPC, no async runtime. |

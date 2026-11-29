@@ -21,8 +21,10 @@ sumi-ui = { path = "crates/sumi-ui" }
 
 # fude's crates, from a checkout of fude next to this one, until the fude-kit split is
 # pushed; then by git revision (ARCHITECTURE.md, "Open decisions").
+fude-buffer = { path = "../fude/crates/fude-buffer" }
+fude-editor = { path = "../fude/crates/fude-editor" }
 fude-kit = { path = "../fude/crates/fude-kit" }
-fude-platform = { path = "../fude/crates/fude-platform" }
+fude-platform = { path = "../fude/crates/fude-platform", features = ["clipboard-images"] }
 fude-render = { path = "../fude/crates/fude-render" }
 fude-text = { path = "../fude/crates/fude-text" }
 
@@ -31,6 +33,14 @@ png = { version = "0.18.1", default-features = false }
 zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 zune-core = { version = "0.5", default-features = false, features = ["std"] }
 jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
+# The native format's tile compression: pure Rust zstd, its fastest level.
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+
+# Antialiased shapes (sumi-brush), without its PNG support: sumi-codec has that.
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
+
+# Settings and the session (as in fude).
+toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
 
 # Tests only.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

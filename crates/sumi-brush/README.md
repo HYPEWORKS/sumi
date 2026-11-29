@@ -1,8 +1,8 @@
 # sumi-brush
 
-The brush engine: round dabs stamped along a smoothed path into a stroke buffer, the pencil's single pixels, and merging a stroke into its layer once, when it ends (`ARCHITECTURE.md`, "The brush engine"). Shapes and lines with `tiny-skia` join in phase 3.
+The brush engine: round dabs stamped along a smoothed path into a stroke buffer, the pencil's single pixels, merging a stroke into its layer once, when it ends, and shapes (`ARCHITECTURE.md`, "The brush engine").
 
-Dependencies: `sumi-image`. Used by `sumi`; tested headless.
+Dependencies: `sumi-image`, `tiny-skia` (without its PNG support). Used by `sumi`; tested headless.
 
 ## Dabs
 
@@ -21,12 +21,17 @@ A [`Stroke`] takes pointer samples in image coordinates:
 
 The app keeps a working copy of the document during a stroke and merges the tiles each move dirtied ([sumi](../../sumi/README.md#painting)).
 
+## Shapes
+
+A [`Shape`] is a line, rectangle, rounded rectangle or ellipse between two points, with an outline width, what's drawn ([`FillMode`]: the outline in the primary color, the inside in the secondary, or both) and antialiasing. `rasterize` draws it with `tiny-skia` into a pixmap of its bounds (premultiplied RGBA, as sumi's tiles are) and returns it as a small grid of its own and where its top left goes, for the app to place over the layer. Lines have round caps, rectangles mitered corners, rounded rectangles quarter circles as cubic curves.
+
 ## Modules
 
 | File | |
 |---|---|
 | `dab.rs` | [`DabMask`] and [`DabCache`] |
 | `stroke.rs` | [`Stroke`]: smoothing, spacing, the stroke buffer, merging |
+| `shape.rs` | [`Shape`]: lines, rectangles and ellipses through `tiny-skia` |
 
 ## Decisions
 
@@ -38,4 +43,6 @@ The app keeps a working copy of the document during a stroke and merges the tile
 [`DabMask`]: src/dab.rs
 [`DabCache`]: src/dab.rs
 [`Stroke`]: src/stroke.rs
+[`Shape`]: src/shape.rs
+[`FillMode`]: src/shape.rs
 [`Stroke::apply`]: src/stroke.rs
