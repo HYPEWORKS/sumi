@@ -105,6 +105,19 @@ impl CanvasView {
         self.center();
     }
 
+    /// Keeps a fully visible image in view when its canvas changes size. A zoomed-in
+    /// view keeps its magnification and scroll position within the new canvas.
+    pub fn set_image_size(&mut self, size: (u32, u32)) {
+        let fitted = self.zoom <= self.fit_zoom();
+        self.image = size;
+        if fitted {
+            self.zoom = self.zoom.min(self.fit_zoom());
+            self.center();
+        } else {
+            self.clamp();
+        }
+    }
+
     pub fn center(&mut self) {
         let (w, h) = (f64::from(self.image.0), f64::from(self.image.1));
         self.scroll = (

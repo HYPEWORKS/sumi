@@ -24,6 +24,7 @@ pub enum Icon {
     MovePixels,
     MoveSelection,
     Line,
+    Arrow,
     Rectangle,
     RoundedRectangle,
     Ellipse,
@@ -145,6 +146,10 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Fill(&[(18.5, 18.5), (12.5, 17.5), (17.5, 12.5)]),
         ],
         Icon::Line => &[Line(1.8, &[(3.5, 16.5), (16.5, 3.5)])],
+        Icon::Arrow => &[
+            Line(1.8, &[(3.5, 16.5), (16.5, 3.5)]),
+            Line(1.8, &[(9.5, 4.5), (16.5, 3.5), (15.5, 10.5)]),
+        ],
         Icon::Rectangle => &[Line(
             1.6,
             &[
@@ -297,6 +302,7 @@ mod tests {
             Icon::MovePixels,
             Icon::MoveSelection,
             Icon::Line,
+            Icon::Arrow,
             Icon::Rectangle,
             Icon::RoundedRectangle,
             Icon::Ellipse,

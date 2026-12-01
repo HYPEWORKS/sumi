@@ -23,7 +23,7 @@ The app keeps a working copy of the document during a stroke and merges the tile
 
 ## Shapes
 
-A [`Shape`] is a line, rectangle, rounded rectangle or ellipse between two points, with an outline width, what's drawn ([`FillMode`]: the outline in the primary color, the inside in the secondary, or both) and antialiasing. `rasterize` draws it with `tiny-skia` into a pixmap of its bounds (premultiplied RGBA, as sumi's tiles are) and returns it as a small grid of its own and where its top left goes, for the app to place over the layer. Lines have round caps, rectangles mitered corners, rounded rectangles quarter circles as cubic curves.
+A [`Shape`] is a line, arrow, rectangle, rounded rectangle or ellipse between two points, with an outline width, what's drawn ([`FillMode`]: the outline in the primary color, the inside in the secondary, or both) and antialiasing. `rasterize` draws it with `tiny-skia` in blocks of up to 512×512 pixels and returns a sparse tile grid with its position. The app clips this work to the canvas before placing the shape over the layer. An arrow points from the first endpoint to the second, with an open head sized to its stroke width and length. Lines have round caps, rectangles mitered corners, rounded rectangles quarter circles as cubic curves.
 
 ## Modules
 

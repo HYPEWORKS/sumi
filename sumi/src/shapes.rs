@@ -5,7 +5,7 @@
 use sumi_brush::{FillMode, Shape, ShapeKind};
 use sumi_image::{Document, Px, Selection};
 use sumi_ops::transform;
-use sumi_ui::CanvasView;
+use sumi_ui::{CanvasView, Which};
 
 /// Where a handle is: an end of a line, or a corner or edge of a box (clockwise from
 /// the top left).
@@ -26,6 +26,7 @@ enum Drag {
 
 pub struct ShapeEdit {
     pub shape: Shape,
+    outline_color: Which,
     layer: usize,
     base: Document,
     drag: Option<Drag>,
@@ -35,13 +36,24 @@ pub struct ShapeEdit {
 const GRAB: f64 = 7.0;
 
 impl ShapeEdit {
-    pub fn new(shape: Shape, doc: &Document) -> ShapeEdit {
-        ShapeEdit {
+    /// Starts a shape with the primary and secondary colors supplied as its outline and fill.
+    pub fn new(shape: Shape, doc: &Document, outline_color: Which) -> ShapeEdit {
+        let mut edit = ShapeEdit {
             shape,
+            outline_color,
             layer: doc.current(),
             base: doc.clone(),
             drag: Some(Drag::Creating),
-        }
+        };
+        edit.set_colors(shape.outline, shape.fill);
+        edit
+    }
+
+    pub fn set_colors(&mut self, primary: Px, secondary: Px) {
+        (self.shape.outline, self.shape.fill) = match self.outline_color {
+            Which::Primary => (primary, secondary),
+            Which::Secondary => (secondary, primary),
+        };
     }
 
     /// Whether the document is still the one the shape was started on.
@@ -56,7 +68,7 @@ impl ShapeEdit {
     /// The handles and where they are, image coordinates.
     pub fn handles(&self) -> Vec<(Handle, (f32, f32))> {
         let s = &self.shape;
-        if s.kind == ShapeKind::Line {
+        if s.kind.is_open() {
             return vec![(Handle::End(0), s.a), (Handle::End(1), s.b)];
         }
         let (x0, x1) = (s.a.0.min(s.b.0), s.a.0.max(s.b.0));
@@ -90,10 +102,7 @@ impl ShapeEdit {
         }
         let s = &self.shape;
         let pad = (GRAB / view.zoom) as f32;
-        let inside = at.0 >= s.a.0.min(s.b.0) - pad
-            && at.0 <= s.a.0.max(s.b.0) + pad
-            && at.1 >= s.a.1.min(s.b.1) - pad
-            && at.1 <= s.a.1.max(s.b.1) + pad;
+        let inside = s.in_bounds(at, pad);
         if inside {
             self.drag = Some(Drag::Moving(at, self.shape));
         }
@@ -145,7 +154,7 @@ impl ShapeEdit {
     /// The document with the shape drawn on the layer, clipped by the selection.
     pub fn render(&self) -> Document {
         let mut doc = self.base.clone();
-        if let Some((grid, at)) = self.shape.rasterize() {
+        if let Some((grid, at)) = self.shape.rasterize_clipped(doc.bounds()) {
             let grid = match self.base.selection() {
                 Selection::None => grid,
                 s => clip(&grid, at, s),
@@ -159,6 +168,7 @@ impl ShapeEdit {
     pub fn name(&self) -> &'static str {
         match self.shape.kind {
             ShapeKind::Line => "Line",
+            ShapeKind::Arrow => "Arrow",
             ShapeKind::Rectangle => "Rectangle",
             ShapeKind::RoundedRectangle => "Rounded Rectangle",
             ShapeKind::Ellipse => "Ellipse",
@@ -173,15 +183,20 @@ fn clip(
     selection: &Selection,
 ) -> sumi_image::TileGrid {
     let mut out = grid.clone();
-    for y in 0..grid.height() as i64 {
-        for x in 0..grid.width() as i64 {
-            let p = grid.pixel(x, y);
-            if p.a() == 0 {
-                continue;
-            }
-            let cov = selection.coverage(x + i64::from(at.0), y + i64::from(at.1));
-            if cov != 255 {
-                out.set_pixel(x, y, p.scale(cov));
+    for (col, row, tile) in grid.tiles() {
+        if tile.is_empty() {
+            continue;
+        }
+        let b = grid.tile_bounds(col, row);
+        for y in b.y..b.bottom() {
+            for x in b.x..b.right() {
+                let p = tile.pixel((x - b.x) as usize, (y - b.y) as usize);
+                if p.a() != 0 {
+                    let cov = selection.coverage(i64::from(x + at.0), i64::from(y + at.1));
+                    if cov != 255 {
+                        out.set_pixel(i64::from(x), i64::from(y), p.scale(cov));
+                    }
+                }
             }
         }
     }
@@ -217,6 +232,50 @@ mod tests {
     use sumi_image::Rect;
 
     #[test]
+    fn arrow_can_be_moved_by_its_head_and_redirected_by_its_tip() {
+        let doc = Document::new(150, 100, Px::WHITE);
+        let view = CanvasView::new(150, 100);
+        let mut e = ShapeEdit::new(
+            shape(
+                ShapeKind::Arrow,
+                (10.0, 40.0),
+                8.0,
+                FillMode::Outline,
+                true,
+                Px::BLACK,
+                Px::WHITE,
+            ),
+            &doc,
+            Which::Secondary,
+        );
+        e.set_colors(Px::WHITE, Px::BLACK);
+        e.drag_to((100.0, 40.0));
+        assert!(e.release());
+        assert_eq!(
+            e.handles(),
+            [
+                (Handle::End(0), (10.0, 40.0)),
+                (Handle::End(1), (100.0, 40.0))
+            ]
+        );
+
+        // The upper wing lies beyond the horizontal shaft's bounding box.
+        assert!(e.grab(&view, (68.0, 24.0), (68.0, 24.0)));
+        e.drag_to((78.0, 34.0));
+        e.release();
+        assert_eq!(e.shape.a, (20.0, 50.0));
+        assert_eq!(e.shape.b, (110.0, 50.0));
+
+        assert!(e.grab(&view, (110.0, 50.0), (110.0, 50.0)));
+        e.drag_to((20.0, 10.0));
+        e.release();
+        let preview = e.render();
+        assert_eq!(preview.pixel(20, 30), Px::BLACK);
+        assert_eq!(preview.pixel(80, 50), Px::WHITE);
+        assert_eq!(doc.pixel(20, 30), Px::WHITE);
+    }
+
+    #[test]
     fn drag_out_resize_and_move() {
         let doc = Document::new(300, 200, Px::WHITE);
         let mut e = ShapeEdit::new(
@@ -230,6 +289,7 @@ mod tests {
                 Px::BLACK,
             ),
             &doc,
+            Which::Primary,
         );
         e.drag_to((50.0, 40.0));
         assert!(e.release());
@@ -259,6 +319,7 @@ mod tests {
                 Px::BLACK,
             ),
             &sel,
+            Which::Primary,
         );
         c.drag_to((150.0, 50.0));
         c.release();
@@ -276,6 +337,7 @@ mod tests {
                 Px::BLACK,
             ),
             &doc,
+            Which::Primary,
         );
         assert!(!k.release());
     }

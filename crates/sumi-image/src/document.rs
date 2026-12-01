@@ -118,6 +118,26 @@ pub enum Changes {
     Tiles(Vec<(u32, u32)>),
 }
 
+/// Which part of one axis stays in place when the canvas grows or shrinks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Anchor {
+    Start,
+    #[default]
+    Center,
+    End,
+}
+
+impl Anchor {
+    fn offset(self, old: u32, new: u32) -> i32 {
+        let difference = new as i32 - old as i32;
+        match self {
+            Anchor::Start => 0,
+            Anchor::Center => difference / 2,
+            Anchor::End => difference,
+        }
+    }
+}
+
 impl Document {
     /// A canvas with one layer, "Background", of one color (transparent for none).
     pub fn new(width: u32, height: u32, background: Px) -> Document {
@@ -160,6 +180,29 @@ impl Document {
 
     pub fn bounds(&self) -> Rect {
         Rect::new(0, 0, self.root.width as i32, self.root.height as i32)
+    }
+
+    /// Changes the canvas bounds, keeping artwork at its original pixel scale. Each axis
+    /// is anchored independently. New space is transparent and the selection follows the
+    /// artwork. Empty, unrepresentable, and unchanged sizes leave the document alone.
+    pub fn resize_canvas(&mut self, width: u32, height: u32, horizontal: Anchor, vertical: Anchor) {
+        if width == 0
+            || height == 0
+            || width > i32::MAX as u32
+            || height > i32::MAX as u32
+            || (width, height) == (self.width(), self.height())
+        {
+            return;
+        }
+        let dx = horizontal.offset(self.width(), width);
+        let dy = vertical.offset(self.height(), height);
+        let root = self.edit();
+        for layer in &mut root.layers {
+            layer.tiles = layer.tiles.resized(width, height, dx, dy);
+        }
+        root.selection = root.selection.translate(dx, dy, width, height);
+        root.width = width;
+        root.height = height;
     }
 
     /// This state's version: different for every edit, the same for its snapshots.
@@ -440,6 +483,98 @@ mod tests {
         assert_eq!(snap.pixel(10, 10), Px::WHITE);
         assert_eq!(d.changes_since(&snap), Changes::Tiles(vec![(0, 0)]));
         assert_eq!(snap.changes_since(&snap.clone()), Changes::None);
+    }
+
+    #[test]
+    fn resize_moves_every_layer_and_the_mask_together() {
+        use Anchor::{Center, End, Start};
+        let mut before = Document::new(139, 97, Px::WHITE);
+        let mut ink = Layer::new("Ink", 139, 97);
+        for y in 0..97 {
+            for x in 0..139 {
+                ink.tiles
+                    .set_pixel(x, y, Px::from_straight(x as u8, y as u8, 200, 128));
+            }
+        }
+        ink.visible = false;
+        ink.locked = true;
+        ink.opacity = 167;
+        ink.blend = BlendMode::Multiply;
+        before.add_layer(1, ink);
+        before.set_current(0);
+        before.set_selection(Selection::ellipse(Rect::new(5, 2, 99, 89), 139, 97));
+        before
+            .metadata_mut()
+            .text
+            .push(("title".into(), "Test".into()));
+        for (w, h, horizontal, vertical, dx, dy) in [
+            (204, 31, End, Center, 65, -33),
+            (201, 164, Center, End, 31, 67),
+            (64, 80, Start, Center, 0, -8),
+            (70, 181, End, Start, -69, 0),
+        ] {
+            let mut doc = before.clone();
+            doc.resize_canvas(w, h, horizontal, vertical);
+            assert_eq!((doc.width(), doc.height()), (w, h));
+            assert_eq!(doc.changes_since(&before), Changes::All);
+            assert_eq!(doc.metadata(), before.metadata());
+            assert_eq!(doc.current(), before.current());
+            assert_eq!(doc.layers().len(), before.layers().len());
+            for (layer, old) in doc.layers().iter().zip(before.layers()) {
+                assert_eq!((layer.tiles.width(), layer.tiles.height()), (w, h));
+                assert_eq!(layer.id(), old.id());
+                assert_eq!(
+                    (&layer.name, layer.locked, layer.props()),
+                    (&old.name, old.locked, old.props())
+                );
+                for y in 0..i64::from(h) {
+                    for x in 0..i64::from(w) {
+                        assert_eq!(layer.tiles.pixel(x, y), old.tiles.pixel(x - dx, y - dy));
+                        assert_eq!(
+                            doc.selection().coverage(x, y),
+                            before.selection().coverage(x - dx, y - dy)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cropping_then_expanding_never_reveals_trimmed_pixels() {
+        let mut doc = Document::new(77, 10, Px::WHITE);
+        doc.layer_mut(0).tiles.set_pixel(1, 1, Px::BLACK);
+        doc.layer_mut(0).tiles.set_pixel(74, 1, Px::BLACK);
+        doc.set_selection(Selection::rect(Rect::new(70, 0, 7, 2), 77, 10));
+        let mut history = crate::History::new("Open", doc.clone());
+        for (w, h) in [(77, 10), (0, 10), (77, 0)] {
+            doc.resize_canvas(w, h, Anchor::Center, Anchor::End);
+            assert!(doc.same_state(history.current()));
+        }
+        doc.resize_canvas(71, 10, Anchor::Start, Anchor::Start);
+        assert!(
+            doc.layer(0)
+                .tiles
+                .tile(0, 0)
+                .same(history.current().layer(0).tiles.tile(0, 0))
+        );
+        assert_eq!(doc.selection().bounds(), Some(Rect::new(70, 0, 1, 2)));
+        history.push("Resize Canvas", doc.clone());
+        assert_eq!(history.overhead(), TILE_BYTES, "only the old edge tile");
+        let cropped = doc.clone();
+        doc.resize_canvas(80, 11, Anchor::Start, Anchor::Start);
+        assert_eq!(doc.pixel(70, 1), Px::WHITE);
+        assert_eq!(doc.pixel(71, 1), Px::TRANSPARENT);
+        assert_eq!(doc.pixel(74, 1), Px::TRANSPARENT);
+        assert_eq!(doc.pixel(0, 10), Px::TRANSPARENT);
+        history.push("Resize Canvas", doc.clone());
+        history.undo();
+        assert!(history.current().same_state(&cropped));
+        history.undo();
+        assert_eq!(history.current().pixel(74, 1), Px::BLACK);
+        history.redo();
+        history.redo();
+        assert!(history.current().same_state(&doc));
     }
 
     #[test]

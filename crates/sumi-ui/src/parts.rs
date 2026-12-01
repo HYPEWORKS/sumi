@@ -21,3 +21,7 @@ pub const TABS: u16 = 10;
 /// Tab `i`, and its close button.
 pub const TAB: u16 = 11;
 pub const TAB_CLOSE: u16 = 12;
+pub const RESIZE_CANVAS: u16 = 13;
+pub const RESIZE_DIALOG: u16 = 14;
+/// Which point of the artwork stays fixed, in row-major order.
+pub const ANCHOR: u16 = 15;

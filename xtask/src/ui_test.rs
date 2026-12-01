@@ -213,8 +213,8 @@ const STATUS: i16 = 26;
 const W: i16 = 1280;
 const H: i16 = 800;
 const IMAGE: (u32, u32) = (400, 300);
-/// The toolbox: two columns of 29-pixel buttons, 18 tools in 9 rows.
-const TOOLS_END: i16 = TABS + OPTIONS + 6 + 9 * (29 + 4);
+/// The toolbox: two columns of 29-pixel buttons, 19 tools in 10 rows.
+const TOOLS_END: i16 = TABS + OPTIONS + 6 + 10 * (29 + 4);
 const PRIMARY: (i16, i16) = (19 + 13, TOOLS_END + 10 + 13);
 
 /// Where image pixel (`x`, `y`) is in the window.
@@ -479,6 +479,22 @@ pub fn run(exe: &Path) -> Result<(), String> {
         saved(t).map(|img| px(&img, 300, 140) == blue && px(&img, 330, 140) == Px::WHITE),
     );
 
+    // Move the arrow tip after the first drag, then commit the shaft and both wings.
+    d.key(&[], 'a' as u32)?;
+    d.drag(1, at(275, 200), &[at(340, 200)])?;
+    d.drag(1, at(340, 200), &[at(365, 200)])?;
+    d.key(&[], RETURN)?;
+    let t = save(&d)?;
+    check(
+        "the arrowhead follows the edited endpoint",
+        saved(t).map(|img| {
+            px(&img, 300, 200) == blue
+                && px(&img, 355, 195) == blue
+                && px(&img, 355, 205) == blue
+                && px(&img, 330, 195) == Px::WHITE
+        }),
+    );
+
     // Copy a selection, paste it, drag it somewhere else.
     d.key(&[], 's' as u32)?;
     d.drag(1, at(195, 15), &[at(245, 45)])?;
@@ -530,6 +546,34 @@ pub fn run(exe: &Path) -> Result<(), String> {
         "the unsaved change is back after quitting",
         saved(t).map(|img| px(&img, 50, 290) == blue),
     );
+
+    // Make the canvas wider and shorter in a single edit with the default top-left anchor.
+    d2.key(&[CONTROL, SHIFT], 'r' as u32)?;
+    d2.type_text("460")?;
+    d2.key(&[], TAB)?;
+    d2.type_text("280")?;
+    d2.key(&[], RETURN)?;
+    wait_window(&conn, root, "ui-test.png*").ok_or("the canvas resize didn't finish")?;
+    let resized = |img: TileGrid| {
+        (img.width(), img.height()) == (460, 280)
+            && px(&img, 50, 10) == Px::BLACK
+            && px(&img, 399, 279) == Px::WHITE
+            && px(&img, 400, 279) == Px::TRANSPARENT
+    };
+    let t = save(&d2)?;
+    check(
+        "resizing crops height and adds transparent width",
+        saved(t).map(resized),
+    );
+    d2.ctrl('z')?;
+    let t = save(&d2)?;
+    check(
+        "undo restores the canvas size and cropped pixels",
+        saved(t).map(|img| (img.width(), img.height()) == IMAGE && px(&img, 50, 290) == blue),
+    );
+    d2.ctrl('y')?;
+    let t = save(&d2)?;
+    check("redo restores the resized canvas", saved(t).map(resized));
     let _ = d.move_to(0, 0);
     drop(app2);
 

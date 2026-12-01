@@ -65,6 +65,7 @@ At a single thread, a 4K frame costs 8.8 ms at 100% (memory-bound: 33 MB written
 | `toolbox.rs` | [`Toolbox`], swatches, the palette |
 | `options.rs` | [`OptionsBar`]: sliders and toggles |
 | `color_dialog.rs` | [`ColorDialog`]: HSV and hex |
+| `resize_dialog.rs` | Canvas dimensions and anchor |
 | `icons.rs` | [`Icons`]: tool icons drawn from shapes |
 | `parts.rs` | sumi's accessibility parts |
 

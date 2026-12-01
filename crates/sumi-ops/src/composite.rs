@@ -48,9 +48,8 @@ impl Composite {
                 return 0;
             }
             Changes::All => {
-                let n = (self.tiles.cols() * self.tiles.rows()) as usize;
                 *self = Composite::new(doc);
-                return n;
+                return (self.tiles.cols() * self.tiles.rows()) as usize;
             }
             Changes::Tiles(t) => t,
         };
@@ -149,5 +148,25 @@ mod tests {
         assert_eq!(c.update(&doc), 16 * 11);
         check(&c, &doc);
         assert_eq!(c.document().version(), doc.version());
+    }
+
+    #[test]
+    fn canvas_resize_rebuilds_the_edge_mips_and_grid() {
+        use sumi_image::{Anchor, Row};
+        let mut doc = Document::new(3, 2, Px::WHITE);
+        let mut cache = Composite::new(&doc);
+        doc.resize_canvas(4, 2, Anchor::Start, Anchor::Start);
+        assert_eq!(cache.update(&doc), 1);
+        assert_eq!(cache.tiles().pixel(3, 1), Px::TRANSPARENT);
+        let mip = cache.mips().get(0, 0).unwrap();
+        let Row::Pixels(row) = mip.row(1, 0) else {
+            panic!("mixed edge")
+        };
+        assert_eq!(row[1], Px::from_straight(255, 255, 255, 128).0);
+        doc.resize_canvas(65, 2, Anchor::End, Anchor::Start);
+        assert_eq!(cache.update(&doc), 2);
+        assert_eq!(cache.mips().cols(), 2);
+        assert_eq!(cache.tiles().pixel(61, 1), Px::WHITE);
+        assert_eq!(cache.tiles().pixel(64, 1), Px::TRANSPARENT);
     }
 }

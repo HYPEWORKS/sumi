@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::{Px, Rect, TILE, Tile};
+use crate::{Px, Rect, Row, TILE, Tile};
 
 /// Tiles per side of a chunk: a chunk is 16×16 tiles, 1024×1024 pixels. (2×2 with the
 /// `small-chunks` feature, so the fuzzer's small images span many chunks.)
@@ -180,8 +180,8 @@ impl<T: GridTile> Grid<T> {
         (
             (r.x / t) as u32,
             (r.y / t) as u32,
-            (r.right() + t - 1).div_euclid(t) as u32,
-            (r.bottom() + t - 1).div_euclid(t) as u32,
+            (r.right() as u32).div_ceil(TILE as u32),
+            (r.bottom() as u32).div_ceil(TILE as u32),
         )
     }
 
@@ -256,6 +256,59 @@ impl Grid<Tile> {
     /// An image of one color, with no pixel memory.
     pub fn filled(width: u32, height: u32, px: Px) -> TileGrid {
         Grid::with_tile(width, height, Tile::uniform(px))
+    }
+
+    /// A different canvas with the same pixels, the old origin at `(dx, dy)`.
+    pub(crate) fn resized(&self, width: u32, height: u32, dx: i32, dy: i32) -> TileGrid {
+        let mut out = TileGrid::new(width, height);
+        let placed = Rect::new(dx, dy, self.width as i32, self.height as i32);
+        let (c0, r0, c1, r1) = out.tiles_in(placed);
+        for row in r0..r1 {
+            for col in c0..c1 {
+                let b = out.tile_bounds(col, row);
+                let source = Rect::new(b.x - dx, b.y - dy, b.w, b.h);
+                out.set(col, row, self.copy_tile(source));
+            }
+        }
+        out
+    }
+
+    /// Up to one tile of pixels from `area`, with transparent padding outside the image.
+    fn copy_tile(&self, area: Rect) -> Tile {
+        let clipped = area.intersect(Rect::new(0, 0, self.width as i32, self.height as i32));
+        let (c0, r0, c1, r1) = self.tiles_in(clipped);
+        let sources = (r0..r1).flat_map(|r| (c0..c1).map(move |c| (c, r)));
+        if clipped == area {
+            let first = self.tile(c0, r0);
+            if self.tile_bounds(c0, r0) == area
+                || (first.as_uniform().is_some()
+                    && sources.clone().all(|(c, r)| self.tile(c, r).same(first)))
+            {
+                return first.clone();
+            }
+        }
+        let mut result = Tile::Empty;
+        for (col, row) in sources {
+            let tile = self.tile(col, row);
+            if tile.is_empty() {
+                continue;
+            }
+            let bounds = self.tile_bounds(col, row);
+            let part = clipped.intersect(bounds);
+            let pixels = result.pixels_mut();
+            for y in part.y..part.bottom() {
+                let start = (y - area.y) as usize * TILE + (part.x - area.x) as usize;
+                let out = &mut pixels[start..start + part.w as usize];
+                match tile.row((y - bounds.y) as usize) {
+                    Row::Fill(px) => out.fill(px.0),
+                    Row::Pixels(src) => {
+                        let x = (part.x - bounds.x) as usize;
+                        out.copy_from_slice(&src[x..x + out.len()]);
+                    }
+                }
+            }
+        }
+        result.demoted()
     }
 
     /// The pixel at (`x`, `y`); transparent outside the image.

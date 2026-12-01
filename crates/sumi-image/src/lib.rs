@@ -18,7 +18,9 @@ mod selection;
 mod tile;
 
 pub use blend::BlendMode;
-pub use document::{Changes, Document, Layer, LayerId, Metadata, TILE_BYTES, composite_tile};
+pub use document::{
+    Anchor, Changes, Document, Layer, LayerId, Metadata, TILE_BYTES, composite_tile,
+};
 pub use grid::{CHUNK, Grid, GridTile, TileGrid};
 pub use history::{DEFAULT_BUDGET, Entry, History};
 pub use mip::{MIP_AREA, MIP_LEVELS, Mip, MipGrid, level_size};

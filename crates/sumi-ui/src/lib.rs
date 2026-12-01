@@ -7,6 +7,7 @@ pub mod icons;
 pub mod options;
 pub mod parts;
 pub mod presenter;
+pub mod resize_dialog;
 pub mod tabs;
 pub mod toolbox;
 pub mod view;
@@ -15,6 +16,7 @@ pub use color_dialog::{ColorDialog, ColorEvent};
 pub use icons::{Icon, Icons};
 pub use options::{Curve, OPTIONS_BAR_HEIGHT, OptionEvent, OptionSpec, OptionsBar};
 pub use presenter::{CanvasImage, CanvasPresenter, CanvasStyle, CpuPresenter};
+pub use resize_dialog::{ResizeDialog, ResizeEvent};
 pub use tabs::{TAB_STRIP_HEIGHT, THUMBNAIL, TabEvent, TabInfo, TabStrip};
 pub use toolbox::{
     PALETTE, TOOLBOX_WIDTH, ToolButton, Toolbox, ToolboxEvent, ToolboxState, Which, color_of,

@@ -33,10 +33,11 @@ sumi photo.jpg
 |---|---|
 | Select | S rectangle, ellipse, lasso (again for the next); M magic wand; V move pixels or the selection; Ctrl+A all, Ctrl+D none, Ctrl+I invert; Ctrl+drag adds, Alt+drag subtracts |
 | Paint | P pencil, B brush, E eraser, F fill, K color picker; [ and ] brush size; Shift+click draws a straight line |
-| Shapes, text | L line, R rectangle (again for rounded), O ellipse, T text; Enter commits |
+| Shapes, text | L line, A arrow, R rectangle (again for rounded), O ellipse, T text; Enter commits |
 | Colors | The left button uses the primary color, the right the secondary; X swaps them; click a swatch to edit it |
 | Edit | Ctrl+Z undo, Ctrl+Y redo; Ctrl+C, Ctrl+X, Ctrl+V; Delete erases the selection, Backspace fills it |
 | Files and tabs | Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as (`.sumi` keeps layers), Ctrl+W close, Ctrl+Tab switch, Ctrl+Q quit |
+| Canvas size | Click **Resize Canvas…** in the status bar or press Ctrl+Shift+R. Enter the width and height in pixels and choose an anchor. |
 | Pan | The wheel (Shift for sideways), a trackpad, the middle button, or Space and drag |
 | Zoom | Ctrl+wheel or a pinch at the pointer, Ctrl+= / Ctrl+- in steps, Ctrl+0 to fit, Ctrl+1 for 100% |
 

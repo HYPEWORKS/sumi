@@ -1,15 +1,24 @@
-//! Shapes: lines, rectangles, rounded rectangles and ellipses, rasterized with
+//! Shapes: lines, arrows, rectangles, rounded rectangles and ellipses, rasterized with
 //! `tiny-skia` into a small grid of their own, to be placed over a layer.
 
-use sumi_image::{Px, TILE, Tile, TileGrid};
-use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+use sumi_image::{Px, Rect as ImageRect, TILE, Tile, TileGrid};
+use tiny_skia::{
+    FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ShapeKind {
     Line,
+    Arrow,
     Rectangle,
     RoundedRectangle,
     Ellipse,
+}
+
+impl ShapeKind {
+    pub fn is_open(self) -> bool {
+        matches!(self, Self::Line | Self::Arrow)
+    }
 }
 
 /// What of a shape is drawn: its outline (the primary color), its inside (the
@@ -24,7 +33,7 @@ pub enum FillMode {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Shape {
     pub kind: ShapeKind,
-    /// The line's ends, or the corners of the box the shape fills, image coordinates.
+    /// A line's ends, an arrow's tail and tip, or opposite corners, in image coordinates.
     pub a: (f32, f32),
     pub b: (f32, f32),
     /// The outline's width, pixels.
@@ -37,22 +46,87 @@ pub struct Shape {
     pub radius: f32,
 }
 
-/// The largest side a shape is drawn at, pixels.
-const MAX_SIDE: f32 = 16384.0;
+/// Scratch pixmaps stay small even when the shape spans the canvas. A whole number of
+/// tiles per side lets their output go directly into the shape's sparse grid.
+const BLOCK: usize = 8 * TILE;
 
 impl Shape {
+    fn path(&self) -> Option<Path> {
+        if self.kind.is_open() {
+            let (ax, ay) = self.a;
+            let (bx, by) = self.b;
+            let mut pb = PathBuilder::new();
+            pb.move_to(ax, ay);
+            pb.line_to(bx, by);
+            if self.kind == ShapeKind::Arrow {
+                let (dx, dy) = (bx - ax, by - ay);
+                let length = dx.hypot(dy);
+                if length == 0.0 {
+                    return None;
+                }
+                // The head grows with the shaft width and fits within even a short drag.
+                let depth = (4.0 * self.width).max(8.0).min(length * 0.5);
+                let (back_x, back_y) = (depth * (dx / length), depth * (dy / length));
+                let (cx, cy) = (bx - back_x, by - back_y);
+                pb.move_to(cx - back_y * 0.5, cy + back_x * 0.5);
+                pb.line_to(bx, by);
+                pb.line_to(cx + back_y * 0.5, cy - back_x * 0.5);
+            }
+            return pb.finish();
+        }
+        let (x0, x1) = (self.a.0.min(self.b.0), self.a.0.max(self.b.0));
+        let (y0, y1) = (self.a.1.min(self.b.1), self.a.1.max(self.b.1));
+        let rect = Rect::from_ltrb(x0, y0, x1.max(x0 + 0.01), y1.max(y0 + 0.01))?;
+        match self.kind {
+            ShapeKind::Ellipse => PathBuilder::from_oval(rect),
+            ShapeKind::RoundedRectangle => rounded(rect, self.radius),
+            _ => Some(PathBuilder::from_rect(rect)),
+        }
+    }
+
+    /// Whether the point lies in the shape's editing box or within `slop` pixels of it.
+    pub fn in_bounds(&self, at: (f32, f32), slop: f32) -> bool {
+        self.path().is_some_and(|path| {
+            let r = path.bounds();
+            at.0 >= r.left() - slop
+                && at.0 <= r.right() + slop
+                && at.1 >= r.top() - slop
+                && at.1 <= r.bottom() + slop
+        })
+    }
+
     /// The shape drawn into a grid of its own, and where that grid's top-left goes in the
     /// image. `None` if there's nothing to draw.
     pub fn rasterize(&self) -> Option<(TileGrid, (i32, i32))> {
+        self.draw(None)
+    }
+
+    /// Draws only the part of the shape inside the canvas.
+    pub fn rasterize_clipped(&self, clip: ImageRect) -> Option<(TileGrid, (i32, i32))> {
+        self.draw(Some(clip))
+    }
+
+    fn draw(&self, clip: Option<ImageRect>) -> Option<(TileGrid, (i32, i32))> {
+        let path = self.path()?;
+        let bounds = path.bounds();
         let pad = self.width / 2.0 + 2.0;
-        let (x0, x1) = (self.a.0.min(self.b.0), self.a.0.max(self.b.0));
-        let (y0, y1) = (self.a.1.min(self.b.1), self.a.1.max(self.b.1));
-        let left = (x0 - pad).floor();
-        let top = (y0 - pad).floor();
-        let w = ((x1 + pad).ceil() - left).clamp(1.0, MAX_SIDE) as u32;
-        let h = ((y1 + pad).ceil() - top).clamp(1.0, MAX_SIDE) as u32;
-        let mut pixmap = Pixmap::new(w, h)?;
-        let to = Transform::from_translate(-left, -top);
+        let mut left = (bounds.left() - pad).floor() as i32;
+        let mut top = (bounds.top() - pad).floor() as i32;
+        let mut right = (bounds.right() + pad).ceil() as i32;
+        let mut bottom = (bounds.bottom() + pad).ceil() as i32;
+        if let Some(clip) = clip {
+            left = left.max(clip.x);
+            top = top.max(clip.y);
+            right = right.min(clip.right());
+            bottom = bottom.min(clip.bottom());
+        }
+        if left >= right || top >= bottom {
+            return None;
+        }
+        let (w, h) = (
+            right.checked_sub(left)? as u32,
+            bottom.checked_sub(top)? as u32,
+        );
         let paint = |px: Px| {
             let [r, g, b, a] = px.to_straight();
             let mut p = Paint::default();
@@ -70,27 +144,59 @@ impl Shape {
             },
             ..Stroke::default()
         };
-        if self.kind == ShapeKind::Line {
-            let mut pb = PathBuilder::new();
-            pb.move_to(self.a.0, self.a.1);
-            pb.line_to(self.b.0, self.b.1);
-            let path = pb.finish()?;
-            pixmap.stroke_path(&path, &paint(self.outline), &stroke, to, None);
+        // Stroking the entire arrow first keeps its translucent shaft and head a single
+        // fill, even across rasterization block boundaries.
+        let outline = if self.kind == ShapeKind::Arrow {
+            Some(path.stroke(&stroke, 1.0)?)
         } else {
-            let rect = Rect::from_ltrb(x0, y0, x1.max(x0 + 0.01), y1.max(y0 + 0.01))?;
-            let path = match self.kind {
-                ShapeKind::Ellipse => PathBuilder::from_oval(rect)?,
-                ShapeKind::RoundedRectangle => rounded(rect, self.radius)?,
-                _ => PathBuilder::from_rect(rect),
-            };
-            if self.fill_mode != FillMode::Outline {
-                pixmap.fill_path(&path, &paint(self.fill), FillRule::Winding, to, None);
-            }
-            if self.fill_mode != FillMode::Fill {
-                pixmap.stroke_path(&path, &paint(self.outline), &stroke, to, None);
+            None
+        };
+        let (ink, fill) = (paint(self.outline), paint(self.fill));
+        let mut grid = TileGrid::new(w, h);
+        for y in (0..h).step_by(BLOCK) {
+            for x in (0..w).step_by(BLOCK) {
+                let bw = (w - x).min(BLOCK as u32);
+                let bh = (h - y).min(BLOCK as u32);
+                let block = ImageRect::new(left + x as i32, top + y as i32, bw as i32, bh as i32);
+                if self.kind.is_open()
+                    && (w > BLOCK as u32 || h > BLOCK as u32)
+                    && !self.crosses_block(block)
+                {
+                    continue;
+                }
+                let mut pixmap = Pixmap::new(bw, bh)?;
+                let to = Transform::from_translate(-(block.x as f32), -(block.y as f32));
+                if !self.kind.is_open() && self.fill_mode != FillMode::Outline {
+                    pixmap.fill_path(&path, &fill, FillRule::Winding, to, None);
+                }
+                if let Some(outline) = &outline {
+                    pixmap.fill_path(outline, &ink, FillRule::Winding, to, None);
+                } else if self.kind.is_open() || self.fill_mode != FillMode::Fill {
+                    pixmap.stroke_path(&path, &ink, &stroke, to, None);
+                }
+                copy_tiles(&pixmap, &mut grid, x / TILE as u32, y / TILE as u32);
             }
         }
-        Some((to_grid(&pixmap), (left as i32, top as i32)))
+        Some((grid, (left, top)))
+    }
+
+    /// Whether the shaft's line passes close enough to a block for the stroke or an
+    /// arrow wing to touch it. Distant blocks of a diagonal arrow stay empty.
+    fn crosses_block(&self, block: ImageRect) -> bool {
+        let (dx, dy) = (
+            f64::from(self.b.0 - self.a.0),
+            f64::from(self.b.1 - self.a.1),
+        );
+        let (hw, hh) = (f64::from(block.w) / 2.0, f64::from(block.h) / 2.0);
+        let cx = f64::from(block.x) + hw - f64::from(self.a.0);
+        let cy = f64::from(block.y) + hh - f64::from(self.a.1);
+        let mut margin = f64::from(self.width / 2.0 + 2.0);
+        if self.kind == ShapeKind::Arrow {
+            margin += f64::from((2.0 * self.width).max(4.0));
+        }
+        // Project onto the shaft's normal. The rectangle's projected half-width is
+        // |dy|*hw + |dx|*hh in these unnormalized coordinates.
+        (dx * cy - dy * cx).abs() <= dy.abs() * hw + dx.abs() * hh + margin * dx.hypot(dy)
     }
 }
 
@@ -114,32 +220,28 @@ fn rounded(r: Rect, radius: f32) -> Option<tiny_skia::Path> {
     pb.finish()
 }
 
-/// A pixmap's premultiplied RGBA as tiles.
-fn to_grid(pixmap: &Pixmap) -> TileGrid {
+/// Copies a tile-aligned block of premultiplied RGBA to the shape grid.
+fn copy_tiles(pixmap: &Pixmap, grid: &mut TileGrid, col0: u32, row0: u32) {
     let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
     let data = pixmap.data();
-    TileGrid::from_fn(w as u32, h as u32, |col, row| {
-        let mut t = Tile::Empty;
-        let px = t.pixels_mut();
-        for y in 0..TILE {
-            let sy = row as usize * TILE + y;
-            if sy >= h {
-                break;
-            }
-            for x in 0..TILE {
-                let sx = col as usize * TILE + x;
-                if sx >= w {
-                    break;
+    for row in 0..h.div_ceil(TILE) {
+        for col in 0..w.div_ceil(TILE) {
+            let mut tile = Tile::Empty;
+            let px = tile.pixels_mut();
+            for y in 0..TILE.min(h - row * TILE) {
+                let sy = row * TILE + y;
+                for x in 0..TILE.min(w - col * TILE) {
+                    let sx = col * TILE + x;
+                    let s = &data[(sy * w + sx) * 4..][..4];
+                    px[y * TILE + x] = u32::from(s[3]) << 24
+                        | u32::from(s[0]) << 16
+                        | u32::from(s[1]) << 8
+                        | u32::from(s[2]);
                 }
-                let s = &data[(sy * w + sx) * 4..][..4];
-                px[y * TILE + x] = u32::from(s[3]) << 24
-                    | u32::from(s[0]) << 16
-                    | u32::from(s[1]) << 8
-                    | u32::from(s[2]);
             }
+            grid.set(col0 + col as u32, row0 + row as u32, tile.demoted());
         }
-        t.demoted()
-    })
+    }
 }
 
 #[cfg(test)]
@@ -203,5 +305,68 @@ mod tests {
         let l = shape(ShapeKind::Line, FillMode::Both).rasterize().unwrap();
         assert_eq!(at(&l, 50, 35), Px::BLACK, "the line's middle");
         assert_eq!(at(&l, 80, 20), Px::TRANSPARENT);
+    }
+
+    #[test]
+    fn arrowhead_follows_the_drag_direction_and_fits_short_arrows() {
+        let mut s = shape(ShapeKind::Arrow, FillMode::Fill);
+        s.a = (12.5, 30.5);
+        s.b = (72.5, 30.5);
+        let arrow = s.rasterize().unwrap();
+        assert_eq!(at(&arrow, 40, 30), Px::BLACK);
+        for y in [22, 38] {
+            assert_eq!(at(&arrow, 56, y), Px::BLACK);
+            assert_eq!(at(&arrow, 28, y), Px::TRANSPARENT);
+        }
+
+        // Where the shaft and head meet, a translucent color is applied only once.
+        for width in [1.0, 4.0] {
+            let thin = Shape {
+                width,
+                outline: Px::BLACK.scale(128),
+                ..s
+            };
+            let (grid, _) = thin.rasterize().unwrap();
+            for y in 0..i64::from(grid.height()) {
+                for x in 0..i64::from(grid.width()) {
+                    assert!(grid.pixel(x, y).a() <= 128, "width {width}");
+                }
+            }
+        }
+
+        std::mem::swap(&mut s.a, &mut s.b);
+        let reversed = s.rasterize().unwrap();
+        for y in [22, 38] {
+            assert_eq!(at(&reversed, 28, y), Px::BLACK);
+            assert_eq!(at(&reversed, 56, y), Px::TRANSPARENT);
+        }
+
+        s.b = (72.5, 22.5);
+        let short = s.rasterize().unwrap();
+        assert_eq!(at(&short, 74, 26), Px::BLACK);
+        assert_eq!(at(&short, 80, 38), Px::TRANSPARENT);
+        s.b = s.a;
+        assert!(s.rasterize().is_none());
+    }
+
+    #[test]
+    fn long_arrows_keep_the_head_and_shaft_when_clipped() {
+        let mut s = shape(ShapeKind::Arrow, FillMode::Outline);
+        for (tail, tip, wing) in [(10, 20_500, 20_484), (20_500, 10, 26)] {
+            s.a = (tail as f32 + 0.5, 40.5);
+            s.b = (tip as f32 + 0.5, 40.5);
+            let full = s.rasterize().unwrap();
+            for x in [tail, tip, 516, 517, 10_000] {
+                assert_eq!(at(&full, x, 40), Px::BLACK);
+            }
+            let clip = ImageRect::new(tip as i32 - 20, 25, 41, 31);
+            let clipped = s.rasterize_clipped(clip).unwrap();
+            for y in [32, 48] {
+                assert_eq!(at(&full, wing, y), Px::BLACK);
+                assert_eq!(at(&clipped, wing, y), Px::BLACK);
+            }
+            assert!(clipped.0.width() <= clip.w as u32);
+            assert_eq!(at(&clipped, 10_000, 40), Px::TRANSPARENT);
+        }
     }
 }

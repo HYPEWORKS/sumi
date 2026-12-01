@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use fude_kit::{
     AccessTree, Painter, Part, Prompt, PromptInput, STATUS_BAR_HEIGHT, SUMI, StatusBarRects,
-    StatusMessage, Theme, WASHI, status_bar, status_bar_access,
+    StatusMessage, Theme, WASHI, access, button, status_bar, status_bar_access,
 };
-use fude_platform::accesskit::{ActionRequest, Node, Role, TreeUpdate};
+use fude_platform::accesskit::{Action, ActionRequest, Node, Role, TreeUpdate};
 use fude_platform::{
     Canvas, Ctx, CursorShape, Event, FileDialog, Key, KeyInput, MouseButton, OsTheme, ScrollUnit,
 };
@@ -17,8 +17,9 @@ use sumi_codec::{EncodeOptions, Format};
 use sumi_image::{Px, Rect as ImageRect};
 use sumi_ui::{
     CanvasImage, CanvasPresenter, CanvasStyle, CanvasView, ColorDialog, ColorEvent, CpuPresenter,
-    Icons, OPTIONS_BAR_HEIGHT, OptionsBar, PALETTE, TAB_STRIP_HEIGHT, THUMBNAIL, TOOLBOX_WIDTH,
-    TabEvent, TabInfo, TabStrip, ToolButton, Toolbox, ToolboxEvent, ToolboxState, Which, parts,
+    Icons, OPTIONS_BAR_HEIGHT, OptionsBar, PALETTE, ResizeDialog, ResizeEvent, TAB_STRIP_HEIGHT,
+    THUMBNAIL, TOOLBOX_WIDTH, TabEvent, TabInfo, TabStrip, ToolButton, Toolbox, ToolboxEvent,
+    ToolboxState, Which, parts,
 };
 
 use crate::files::{Done, Files, Image, file_name};
@@ -121,6 +122,7 @@ struct Areas {
     toolbox: Rect,
     canvas: Rect,
     status: Rect,
+    resize_button: Rect,
 }
 
 /// A drag of the move tools.
@@ -188,6 +190,7 @@ pub struct Sumi {
     /// Where the last stroke ended: Shift+click draws a line from it.
     last_point: Option<(f32, f32)>,
     color_dialog: Option<ColorDialog>,
+    resize_dialog: Option<ResizeDialog>,
     prompt: Option<(Prompt, Ask)>,
     message: Option<(StatusMessage, Instant)>,
     pub files: Files,
@@ -251,6 +254,7 @@ impl Sumi {
             jobs: Jobs::default(),
             last_point: None,
             color_dialog: None,
+            resize_dialog: None,
             prompt: None,
             message: None,
             files: Files::default(),
@@ -325,6 +329,8 @@ impl Sumi {
         );
         let status_h = px(STATUS_BAR_HEIGHT);
         let status = Rect::new(0, (h - status_h).max(options.bottom()), w, status_h);
+        let resize_w = px(124.0).min(w);
+        let resize_button = Rect::new(w - resize_w, status.y, resize_w, status_h);
         let toolbox = Rect::new(
             0,
             options.bottom(),
@@ -343,6 +349,7 @@ impl Sumi {
             toolbox,
             canvas,
             status,
+            resize_button,
         };
         self.view.margin = 32.0 * f64::from(scale);
         self.view.set_area(canvas);
@@ -408,6 +415,7 @@ impl Sumi {
             self.hot_exit.waker = Some(ctx.waker());
         }
         let now = Instant::now();
+        let resizing = self.resize_dialog.is_some();
         match event {
             Event::CloseRequested => self.quit(ctx),
             Event::Resized { .. } | Event::ScaleChanged(_) => self.damage.all(),
@@ -418,7 +426,9 @@ impl Sumi {
             Event::Focused(false) => self.space = false,
             Event::Key(key) => self.key(ctx, &key, now),
             Event::Ime(fude_platform::Ime::Commit(text))
-                if self.text.is_some() && self.color_dialog.is_none() =>
+                if self.text.is_some()
+                    && self.color_dialog.is_none()
+                    && self.resize_dialog.is_none() =>
             {
                 if let Some(t) = &mut self.text {
                     t.paste(&text, now);
@@ -426,7 +436,12 @@ impl Sumi {
                 self.preview_live();
             }
             Event::Ime(ime) => {
-                if let Some(d) = &mut self.color_dialog {
+                if let Some(d) = &mut self.resize_dialog {
+                    if let Some(f) = d.field() {
+                        f.ime(ime, now);
+                        self.damage.all();
+                    }
+                } else if let Some(d) = &mut self.color_dialog {
                     d.ime(ime, now);
                     self.damage.all();
                 }
@@ -436,7 +451,7 @@ impl Sumi {
                 dy,
                 unit,
                 modifiers,
-            } => {
+            } if self.resize_dialog.is_none() => {
                 let (x, y) = self.pointer.unwrap_or((0.0, 0.0));
                 if self.options_bar.contains(x, y) {
                     let steps = if unit == ScrollUnit::Lines {
@@ -473,7 +488,7 @@ impl Sumi {
                     self.move_ring();
                 }
             }
-            Event::Pinch { x, y, delta } => {
+            Event::Pinch { x, y, delta } if self.resize_dialog.is_none() => {
                 let zoom = self.view.zoom * (1.0 + f64::from(delta));
                 self.view.zoom_at(zoom, f64::from(x), f64::from(y));
                 self.view_changed();
@@ -509,12 +524,15 @@ impl Sumi {
                     self.message = None;
                     self.damage.add(self.areas.status);
                 }
-                if self.color_dialog.is_some() {
+                if self.color_dialog.is_some() || self.resize_dialog.is_some() {
                     self.damage.all();
                 }
             }
             Event::Access(request) => self.access_action(ctx, &request, now),
             _ => {}
+        }
+        if resizing != self.resize_dialog.is_some() {
+            self.update_cursor(ctx);
         }
         self.after_event(ctx, now);
     }
@@ -526,7 +544,11 @@ impl Sumi {
             ctx.set_title(&title);
             self.title = title;
         }
-        if let Some(t) = &self.text {
+        if let Some(d) = &mut self.resize_dialog {
+            if let Some(r) = d.field().and_then(|f| f.caret_rect()) {
+                ctx.set_ime_area(r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+            }
+        } else if let Some(t) = &self.text {
             let ((cx, cy), lh) = t.caret(&self.painter.text);
             let (sx, sy) = self.view.to_screen(f64::from(cx), f64::from(cy));
             ctx.set_ime_area(
@@ -547,7 +569,16 @@ impl Sumi {
             .color_dialog
             .as_ref()
             .map(|_| now + Duration::from_millis(530));
-        ctx.set_timer([message, caret, hot_due].into_iter().flatten().min());
+        let resize_caret = self
+            .resize_dialog
+            .as_mut()
+            .and_then(|d| d.field()?.next_timer(now));
+        ctx.set_timer(
+            [message, caret, resize_caret, hot_due]
+                .into_iter()
+                .flatten()
+                .min(),
+        );
         if self.damage.any() {
             ctx.request_redraw();
         }
@@ -574,6 +605,17 @@ impl Sumi {
         if let Some(d) = &mut self.color_dialog {
             let e = d.mouse_down(&mut self.painter, x, y, clicks, modifiers, now);
             self.color_event(e);
+            return;
+        }
+        if let Some(d) = &mut self.resize_dialog {
+            if button == MouseButton::Left {
+                let e = d.mouse_down(&mut self.painter, x, y, clicks, modifiers, now);
+                self.resize_event(e);
+            }
+            return;
+        }
+        if button == MouseButton::Left && self.areas.resize_button.contains(x as i32, y as i32) {
+            self.open_resize(now);
             return;
         }
         if self.tab_strip.contains(x, y) {
@@ -607,10 +649,25 @@ impl Sumi {
             return;
         }
         let at = self.image_point(x, y);
-        if let Some(kind) = self.tool.shape() {
+        let shape_kind = self.tool.shape();
+        if shape_kind.is_some() || self.tool == ToolKind::Text {
             if !matches!(button, MouseButton::Left | MouseButton::Right) {
                 return;
             }
+            let doc = self.image.doc();
+            let layer = doc.layer(doc.current());
+            if layer.locked || !layer.visible {
+                return self.say(
+                    if layer.locked {
+                        "The layer is locked"
+                    } else {
+                        "The layer is hidden"
+                    },
+                    true,
+                );
+            }
+        }
+        if let Some(kind) = shape_kind {
             if let Some(e) = &mut self.shape
                 && e.on(self.image.doc())
                 && e.grab(&self.view, (f64::from(x), f64::from(y)), at)
@@ -618,10 +675,10 @@ impl Sumi {
                 return;
             }
             self.commit_live();
-            let (outline, fill) = if button == MouseButton::Left {
-                (self.primary, self.secondary)
+            let outline_color = if button == MouseButton::Left {
+                Which::Primary
             } else {
-                (self.secondary, self.primary)
+                Which::Secondary
             };
             let s = &self.settings;
             let shape = shapes::shape(
@@ -630,16 +687,13 @@ impl Sumi {
                 s.shape_width,
                 s.fill_mode,
                 s.shape_antialias,
-                outline,
-                fill,
+                self.primary,
+                self.secondary,
             );
-            self.shape = Some(ShapeEdit::new(shape, self.image.doc()));
+            self.shape = Some(ShapeEdit::new(shape, self.image.doc(), outline_color));
             return;
         }
         if self.tool == ToolKind::Text {
-            if !matches!(button, MouseButton::Left | MouseButton::Right) {
-                return;
-            }
             if let Some(t) = &mut self.text
                 && t.on(self.image.doc())
                 && t.bounds(&mut self.painter.text)
@@ -651,17 +705,6 @@ impl Sumi {
             }
             self.commit_live();
             let doc = self.image.doc();
-            let l = doc.layer(doc.current());
-            if l.locked || !l.visible {
-                return self.say(
-                    if l.locked {
-                        "The layer is locked"
-                    } else {
-                        "The layer is hidden"
-                    },
-                    true,
-                );
-            }
             let color = if button == MouseButton::Left {
                 self.primary
             } else {
@@ -809,6 +852,15 @@ impl Sumi {
             }
             return;
         }
+        if let Some(d) = &mut self.resize_dialog {
+            if let Some(f) = d.field()
+                && f.mouse_move(&mut self.painter, x)
+            {
+                self.damage.all();
+            }
+            self.update_cursor(ctx);
+            return;
+        }
         if let Some((px, py)) = self.panning {
             self.view.pan(f64::from(x - px), f64::from(y - py));
             self.panning = Some((x, y));
@@ -866,6 +918,12 @@ impl Sumi {
     }
 
     fn mouse_up(&mut self, ctx: &mut Ctx<'_>, button: MouseButton) {
+        if let Some(d) = &mut self.resize_dialog {
+            if let Some(f) = d.field() {
+                f.mouse_up();
+            }
+            return;
+        }
         if let Some(d) = &mut self.color_dialog {
             d.mouse_up();
             return;
@@ -947,8 +1005,7 @@ impl Sumi {
             e.shape.fill_mode = s.fill_mode;
             e.shape.antialias = s.shape_antialias;
             e.shape.radius = (s.shape_width * 3.0).max(8.0);
-            e.shape.outline = self.primary;
-            e.shape.fill = self.secondary;
+            e.set_colors(self.primary, self.secondary);
         }
         if let Some(t) = &mut self.text {
             t.size = s.text_size;
@@ -997,7 +1054,22 @@ impl Sumi {
     /// Records an edit made outside a stroke: history, the composite, the canvas.
     fn commit(&mut self, name: &str, doc: sumi_image::Document) {
         self.image.history.push(name, doc);
+        self.sync_edit();
+    }
+
+    fn sync_edit(&mut self) {
         self.image.sync();
+        let doc = self.image.doc();
+        let size = (doc.width(), doc.height());
+        if self.view.image != size {
+            self.view.set_image_size(size);
+            self.last_point = None;
+            self.floating = None;
+            self.moving = None;
+            self.selecting = None;
+            self.outline = Outline::default();
+            self.damage.add(self.areas.status);
+        }
         self.damage.add(self.areas.canvas);
     }
 
@@ -1081,11 +1153,19 @@ impl Sumi {
     }
 
     fn update_cursor(&self, ctx: &mut Ctx<'_>) {
-        let over = self.pointer.is_some_and(|(x, y)| self.over_canvas(x, y))
-            && self.prompt.is_none()
-            && self.color_dialog.is_none();
+        let (x, y) = self.pointer.unwrap_or((-1.0, -1.0));
+        let over = self.over_canvas(x, y);
         ctx.set_cursor(match () {
+            _ if self.prompt.is_some() || self.color_dialog.is_some() => CursorShape::Default,
+            _ if let Some(d) = &self.resize_dialog => {
+                if d.field_at(x, y).is_some() {
+                    CursorShape::Text
+                } else {
+                    CursorShape::Default
+                }
+            }
             _ if self.panning.is_some() => CursorShape::Grabbing,
+            _ if self.areas.resize_button.contains(x as i32, y as i32) => CursorShape::Pointer,
             _ if !over => CursorShape::Default,
             _ if self.space || self.tool == ToolKind::Pan => CursorShape::Grab,
             _ if self.moving.is_some() => CursorShape::Grabbing,
@@ -1093,7 +1173,9 @@ impl Sumi {
             _ if matches!(self.tool, ToolKind::MovePixels | ToolKind::MoveSelection) => {
                 CursorShape::Move
             }
-            _ if self.tool.paints() || self.tool.selects() => CursorShape::Crosshair,
+            _ if self.tool.paints() || self.tool.selects() || self.tool.shape().is_some() => {
+                CursorShape::Crosshair
+            }
             _ if matches!(
                 self.tool,
                 ToolKind::MagicWand | ToolKind::Fill | ToolKind::ColorPicker
@@ -1120,6 +1202,7 @@ impl Sumi {
         if !self.over_canvas(x, y)
             || self.prompt.is_some()
             || self.color_dialog.is_some()
+            || self.resize_dialog.is_some()
             || self.panning.is_some()
         {
             return None;
@@ -1214,6 +1297,44 @@ impl Sumi {
         }
     }
 
+    fn open_resize(&mut self, now: Instant) {
+        if self.painting.is_some()
+            || self.selecting.is_some()
+            || self.moving.is_some()
+            || self.panning.is_some()
+            || self.options_bar.is_dragging()
+            || self.shape.as_ref().is_some_and(|s| s.dragging())
+        {
+            return;
+        }
+        let doc = self.image.doc();
+        self.resize_dialog = Some(ResizeDialog::new(
+            doc.width(),
+            doc.height(),
+            sumi_codec::Limits::default().max_pixels,
+            now,
+        ));
+        self.space = false;
+        self.damage.all();
+    }
+
+    fn resize_event(&mut self, event: ResizeEvent) {
+        match event {
+            ResizeEvent::Apply(w, h, horizontal, vertical) => {
+                self.resize_dialog = None;
+                if (w, h) != self.view.image {
+                    self.commit_live();
+                    let mut doc = self.image.doc().clone();
+                    doc.resize_canvas(w, h, horizontal, vertical);
+                    self.commit("Resize Canvas", doc);
+                }
+            }
+            ResizeEvent::Cancel => self.resize_dialog = None,
+            ResizeEvent::Edit => {}
+        }
+        self.damage.all();
+    }
+
     fn key(&mut self, ctx: &mut Ctx<'_>, key: &KeyInput, now: Instant) {
         if let Some((prompt, _)) = &mut self.prompt {
             match prompt.key(key) {
@@ -1234,6 +1355,32 @@ impl Sumi {
             }
             let e = d.key(key, now);
             self.color_event(e);
+            return;
+        }
+        if let Some(d) = &mut self.resize_dialog {
+            if key.pressed
+                && key.modifiers.primary()
+                && let Some(f) = d.field()
+            {
+                match key.shortcut_char() {
+                    Some("v") => {
+                        if let Some(s) = ctx.clipboard_text() {
+                            f.paste(&s, now);
+                        }
+                    }
+                    Some("c") => ctx.set_clipboard_text(f.editor.copy()),
+                    Some("x") => ctx.set_clipboard_text(f.editor.cut(now)),
+                    Some("z") if !key.modifiers.shift => {
+                        f.editor.undo();
+                    }
+                    Some("z" | "y") => {
+                        f.editor.redo();
+                    }
+                    _ => {}
+                }
+            }
+            let e = d.key(key, now);
+            self.resize_event(e);
             return;
         }
         if let Some(t) = &mut self.text {
@@ -1330,6 +1477,7 @@ impl Sumi {
                 Some("z") if !m.shift => self.undo(false),
                 Some("z" | "y") => self.undo(true),
                 Some("o") => self.open_dialog(ctx),
+                Some("r") if m.shift => self.open_resize(now),
                 Some("s") if m.shift => {
                     self.save_as(ctx);
                 }
@@ -1536,8 +1684,7 @@ impl Sumi {
         let h = &mut self.image.history;
         let name = if redo { h.redo() } else { h.undo() }.map(str::to_owned);
         if let Some(name) = name {
-            self.image.sync();
-            self.damage.add(self.areas.canvas);
+            self.sync_edit();
             self.say(
                 format!("{} {name}", if redo { "Redid" } else { "Undid" }),
                 false,
@@ -1615,6 +1762,7 @@ impl Sumi {
 
     /// A new view of the image in view, fitted at the next layout.
     fn reset_view(&mut self) {
+        self.resize_dialog = None;
         self.view = CanvasView::new(self.image.doc().width(), self.image.doc().height());
         self.unplaced = true;
         self.last_point = None;
@@ -1638,6 +1786,7 @@ impl Sumi {
         let Some(mut tab) = self.tabs[i].take() else {
             return;
         };
+        self.resize_dialog = None;
         std::mem::swap(&mut self.image, &mut tab.image);
         std::mem::swap(&mut self.view, &mut tab.view);
         std::mem::swap(&mut self.unplaced, &mut tab.unplaced);
@@ -2108,9 +2257,21 @@ impl Sumi {
             },
         );
         let message = self.message.as_ref().map(|(m, _)| m);
-        self.status = status_bar(p, a.status, &left, message, &items);
+        let status = Rect::new(
+            a.status.x,
+            a.status.y,
+            a.status.w - a.resize_button.w,
+            a.status.h,
+        );
+        p.list.push_clip(status);
+        self.status = status_bar(p, status, &left, message, &items);
+        p.list.pop_clip();
+        button(p, a.resize_button, "Resize Canvas…", false, false, false);
         let window = Rect::new(0, 0, self.size.0 as i32, self.size.1 as i32);
         if let Some(d) = &mut self.color_dialog {
+            d.draw(p, window, now);
+        }
+        if let Some(d) = &mut self.resize_dialog {
             d.draw(p, window, now);
         }
         if let Some((prompt, _)) = &mut self.prompt {
@@ -2209,6 +2370,10 @@ impl Sumi {
             &items,
         ));
         let mut focus = Part::App(parts::CANVAS, 0);
+        children.push(tree.push(
+            Part::App(parts::RESIZE_CANVAS, 0),
+            access::clickable(Role::Button, "Resize Canvas", self.areas.resize_button),
+        ));
         if let Some(d) = &mut self.color_dialog {
             children.push(d.access(&mut self.painter, &mut tree));
             focus = d.access_focus();
@@ -2216,6 +2381,12 @@ impl Sumi {
         if let Some((prompt, _)) = &self.prompt {
             children.push(prompt.access(&mut tree));
             focus = prompt.access_focus();
+        }
+        if let Some(d) = &mut self.resize_dialog
+            && self.prompt.is_none()
+        {
+            children.push(d.access(&mut self.painter, &mut tree));
+            focus = d.focus();
         }
         let mut window = Node::new(Role::Window);
         window.set_label(self.window_title());
@@ -2246,7 +2417,14 @@ impl Sumi {
             self.color_event(e);
             return;
         }
-        if let Some(e) = self.tab_strip.access_action(part, request) {
+        if let Some(d) = &mut self.resize_dialog {
+            let e = d.access_action(part, request, now);
+            self.resize_event(e);
+            return;
+        }
+        if part == Part::App(parts::RESIZE_CANVAS, 0) && request.action == Action::Click {
+            self.open_resize(now);
+        } else if let Some(e) = self.tab_strip.access_action(part, request) {
             self.tab_event(e);
         } else if let Some(e) = self.toolbox.access_action(part, request) {
             self.toolbox_event(e, now);
@@ -2352,6 +2530,38 @@ mod tests {
         assert_eq!(px[(h - 2) * w + w / 2], SUMI.chrome_bg.pixel());
         let tree = app.access_tree();
         assert!(tree.nodes.len() >= 10);
+    }
+
+    #[test]
+    fn resize_updates_the_view_and_saved_pixels_through_undo_and_redo() {
+        use sumi_image::Anchor::{End, Start};
+        let mut app = Sumi::new(Image::blank(130, 75, Px::BLACK));
+        app.layout(640, 480, 1.0);
+        app.open_resize(Instant::now());
+        app.resize_event(ResizeEvent::Apply(130, 75, End, End));
+        assert!(!app.image.modified());
+        app.open_resize(Instant::now());
+        app.resize_event(ResizeEvent::Apply(140, 64, End, Start));
+        let saved = sumi_codec::encode(
+            app.image.composite.tiles(),
+            app.image.doc().metadata(),
+            Format::Png,
+            &EncodeOptions::default(),
+        )
+        .unwrap();
+        let opened = sumi_codec::decode(&saved, sumi_codec::Limits::default())
+            .unwrap()
+            .document;
+        assert_eq!((opened.width(), opened.height()), (140, 64));
+        assert_eq!(opened.pixel(9, 63), Px::TRANSPARENT);
+        assert_eq!(opened.pixel(10, 63), Px::BLACK);
+        assert_eq!(app.view.image, (140, 64));
+        app.undo(false);
+        assert_eq!(app.view.image, (130, 75));
+        assert_eq!(app.image.composite.tiles().pixel(9, 74), Px::BLACK);
+        app.undo(true);
+        assert_eq!(app.view.image, (140, 64));
+        assert_eq!(app.image.composite.tiles().pixel(9, 63), Px::TRANSPARENT);
     }
 
     #[test]

@@ -22,11 +22,12 @@ Image tabs along the top, the tool options bar under them, the toolbox on the le
 |---|---|
 | Select | S rectangle, ellipse, lasso (again for the next); M magic wand; V move pixels, move selection (again for the other); Ctrl+A all, Ctrl+D none, Ctrl+I invert; Ctrl+drag adds, Alt+drag subtracts, both intersect |
 | Paint | P pencil, B brush, E eraser, F fill, K color picker; [ and ] brush size; Shift+click draws a straight line from where the last stroke ended; Escape abandons a stroke |
-| Shapes, text | L line, R rectangle (again for rounded), O ellipse, T text; Enter commits, Escape cancels a shape or finishes text |
+| Shapes, text | L line, A arrow, R rectangle (again for rounded), O ellipse, T text; Enter commits, Escape cancels a shape or finishes text |
 | Colors | The left button uses the primary color, the right the secondary; X swaps them; click a swatch to edit it |
 | Selection | Delete erases it, Backspace fills it with the primary color |
 | Edit | Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo; Ctrl+C copy (Ctrl+Shift+C the whole image's pixels), Ctrl+X cut, Ctrl+V paste, Ctrl+Shift+V paste as a new image |
 | Files and tabs | Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab switch, Ctrl+Q quit; drop a file on the window to open it |
+| Canvas size | Click **Resize Canvas…** in the status bar or press Ctrl+Shift+R. Enter the width and height in pixels and choose an anchor. |
 | Pan | The wheel (Shift for sideways), a trackpad, the middle button, Space and drag, or H, the pan tool |
 | Zoom | Ctrl+wheel or a pinch at the pointer, Ctrl+= / Ctrl+- in steps, Ctrl+0 to fit, Ctrl+1 for 100%; Z, the zoom tool (right click or Alt to zoom out) |
 
@@ -52,8 +53,12 @@ The **magic wand** and the **fill** run on a worker (`jobs.rs`) over a snapshot 
 
 A shape (`shapes.rs`) or a text box (`text.rs`) stays live until it's committed, as in MS Paint: it previews through a working copy of the document like a stroke, and becomes one history entry when you press Enter (text: Escape), click away from it, switch tools, make another edit, or save.
 
-- **Shapes:** drag out a line, rectangle, rounded rectangle or ellipse, then drag its handles (the ends of a line, the corners and edges of a box) or the shape itself. Changing the width, what's drawn or the colors while it's live redraws it. The outline is the primary color, the inside the secondary (the right button swaps them). Rasterized by [sumi-brush](../crates/sumi-brush/README.md#shapes), clipped by the selection.
+- **Shapes:** drag out a line, arrow, rectangle, rounded rectangle or ellipse, then drag its handles (the ends of a line or arrow, the corners and edges of a box) or the shape itself. Changing the width, what's drawn or the colors while it's live redraws it. The outline is the primary color, the inside the secondary (the right button swaps them). Rasterized by [sumi-brush](../crates/sumi-brush/README.md#shapes), clipped by the selection.
 - **Text:** click to place a box and type. The text is a fude-editor editor, so IME, selection, word motions, undo and the clipboard work as in every fude text field; Enter starts a new line; clicking inside the box moves the caret. It's drawn with fude-text in the bundled JetBrains Mono (regular or bold), so its layout is monospace and the editor's own layout places the caret; choosing fonts is a later goal. Color glyphs from fallback fonts keep their colors.
+
+## Resizing the canvas
+
+The anchor marks the part of the artwork that stays fixed. It starts at the top left. Growing the canvas adds transparent pixels to every layer. Shrinking it crops the layers and selection together. Undo restores the previous size and any cropped pixels.
 
 ## Drawing only what changed
 
@@ -99,7 +104,7 @@ Event handling, drawing and building the accessibility tree run inside `catch_un
 
 ## Accessibility
 
-The window's tree has the tabs (a tab list), the options bar, the toolbox, the canvas (an image, named for the document, its size and the current tool), the status bar (messages read out), and the color dialog or a prompt when one is open, with focus in it.
+The window's tree has the tabs (a tab list), the options bar, the toolbox, the canvas (an image, named for the document, its size and the current tool), the status bar (messages read out), and the active dialog or prompt. The Resize Canvas dialog exposes both dimensions, nine anchor positions, and the Resize and Cancel buttons.
 
 ## Modules
 

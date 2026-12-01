@@ -22,6 +22,7 @@ pub enum ToolKind {
     ColorPicker,
     Text,
     Line,
+    Arrow,
     Rectangle,
     RoundedRectangle,
     Ellipse,
@@ -31,7 +32,7 @@ pub enum ToolKind {
 
 impl ToolKind {
     /// In the toolbox's order, two to a row.
-    pub const ALL: [ToolKind; 18] = [
+    pub const ALL: [ToolKind; 19] = [
         ToolKind::RectSelect,
         ToolKind::MovePixels,
         ToolKind::EllipseSelect,
@@ -45,6 +46,7 @@ impl ToolKind {
         ToolKind::ColorPicker,
         ToolKind::Text,
         ToolKind::Line,
+        ToolKind::Arrow,
         ToolKind::Rectangle,
         ToolKind::RoundedRectangle,
         ToolKind::Ellipse,
@@ -67,6 +69,7 @@ impl ToolKind {
             ToolKind::ColorPicker => "Color Picker",
             ToolKind::Text => "Text",
             ToolKind::Line => "Line",
+            ToolKind::Arrow => "Arrow",
             ToolKind::Rectangle => "Rectangle",
             ToolKind::RoundedRectangle => "Rounded Rectangle",
             ToolKind::Ellipse => "Ellipse",
@@ -88,6 +91,7 @@ impl ToolKind {
             ToolKind::ColorPicker => "k",
             ToolKind::Text => "t",
             ToolKind::Line => "l",
+            ToolKind::Arrow => "a",
             ToolKind::Rectangle | ToolKind::RoundedRectangle => "r",
             ToolKind::Ellipse => "o",
             ToolKind::Pan => "h",
@@ -135,6 +139,7 @@ impl ToolKind {
             ToolKind::ColorPicker => Icon::Picker,
             ToolKind::Text => Icon::Text,
             ToolKind::Line => Icon::Line,
+            ToolKind::Arrow => Icon::Arrow,
             ToolKind::Rectangle => Icon::Rectangle,
             ToolKind::RoundedRectangle => Icon::RoundedRectangle,
             ToolKind::Ellipse => Icon::Ellipse,
@@ -147,6 +152,7 @@ impl ToolKind {
     pub fn shape(self) -> Option<ShapeKind> {
         match self {
             ToolKind::Line => Some(ShapeKind::Line),
+            ToolKind::Arrow => Some(ShapeKind::Arrow),
             ToolKind::Rectangle => Some(ShapeKind::Rectangle),
             ToolKind::RoundedRectangle => Some(ShapeKind::RoundedRectangle),
             ToolKind::Ellipse => Some(ShapeKind::Ellipse),
@@ -367,10 +373,7 @@ impl ToolSettings {
                 return v;
             }
             ToolKind::Fill => return region_options(&self.fill),
-            ToolKind::Line
-            | ToolKind::Rectangle
-            | ToolKind::RoundedRectangle
-            | ToolKind::Ellipse => {
+            _ if let Some(shape) = tool.shape() => {
                 let mut v = vec![OptionSpec::Slider {
                     id: WIDTH,
                     label: "Width",
@@ -381,7 +384,7 @@ impl ToolSettings {
                     unit: "px",
                     display_scale: 1.0,
                 }];
-                if tool != ToolKind::Line {
+                if !shape.is_open() {
                     v.push(OptionSpec::Choice {
                         id: FILL,
                         label: "Draw",
@@ -506,10 +509,7 @@ impl ToolSettings {
         match tool {
             ToolKind::MagicWand => return apply_region(&mut self.wand, event),
             ToolKind::Fill => return apply_region(&mut self.fill, event),
-            ToolKind::Line
-            | ToolKind::Rectangle
-            | ToolKind::RoundedRectangle
-            | ToolKind::Ellipse => {
+            _ if tool.shape().is_some() => {
                 match event {
                     OptionEvent::Set(WIDTH, v) => self.shape_width = v.round().clamp(1.0, 100.0),
                     OptionEvent::Choose(FILL, k) => {

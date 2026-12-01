@@ -51,6 +51,13 @@ pub fn place(dst: &TileGrid, src: &TileGrid, at: (i32, i32)) -> TileGrid {
         let b = dst.tile_bounds(col, row);
         let mut t = dst.tile(col, row).clone();
         let part = b.intersect(area);
+        // A sparse source (such as a long diagonal arrow) can cover many destination
+        // tiles without touching their pixels. Keep their storage shared.
+        let src_part = Rect::new(part.x - at.0, part.y - at.1, part.w, part.h);
+        let (sc0, sr0, sc1, sr1) = src.tiles_in(src_part);
+        if (sr0..sr1).all(|r| (sc0..sc1).all(|c| src.tile(c, r).is_empty())) {
+            return t;
+        }
         let px = t.pixels_mut();
         for y in part.y..part.bottom() {
             for x in part.x..part.right() {
