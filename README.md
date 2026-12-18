@@ -36,6 +36,7 @@ sumi photo.jpg
 | Shapes, text | L line, A arrow, R rectangle (again for rounded), O ellipse, T text; Enter commits |
 | Colors | The left button uses the primary color, the right the secondary; X swaps them; click a swatch to edit it |
 | Edit | Ctrl+Z undo, Ctrl+Y redo; Ctrl+C, Ctrl+X, Ctrl+V; Delete erases the selection, Backspace fills it |
+| New from Clipboard | Click **New from Clipboard** beside the tabs or press Ctrl+Shift+V to open a copied image at its original size. |
 | Files and tabs | Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as (`.sumi` keeps layers), Ctrl+W close, Ctrl+Tab switch, Ctrl+Q quit |
 | Canvas size | Click **Resize Canvas…** in the status bar or press Ctrl+Shift+R. Enter the width and height in pixels and choose an anchor. |
 | Pan | The wheel (Shift for sideways), a trackpad, the middle button, or Space and drag |

@@ -93,6 +93,8 @@ impl TabStrip {
         let n = tabs.len().max(1) as i32;
         let width = ((area.w - p.px(8.0)) / n).clamp(p.px(90.0), max_w);
         let mut x = area.x + p.px(4.0);
+        // At minimum width the last visible tab can run into the button beside the strip.
+        p.list.push_clip(area);
         for (i, tab) in tabs.iter().enumerate() {
             let r = Rect::new(x, area.y + p.px(3.0), width - p.px(2.0), area.h - p.px(4.0));
             if r.x >= area.right() {
@@ -152,10 +154,11 @@ impl TabStrip {
                     t.chrome_text_muted,
                 );
             }
-            self.tabs.push(r);
-            self.closes.push(c);
+            self.tabs.push(r.intersect(area));
+            self.closes.push(c.intersect(area));
             x += width;
         }
+        p.list.pop_clip();
     }
 
     /// Describes the tabs: a tab list, each tab selected or not, with a close button.

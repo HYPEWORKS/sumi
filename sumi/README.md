@@ -25,7 +25,8 @@ Image tabs along the top, the tool options bar under them, the toolbox on the le
 | Shapes, text | L line, A arrow, R rectangle (again for rounded), O ellipse, T text; Enter commits, Escape cancels a shape or finishes text |
 | Colors | The left button uses the primary color, the right the secondary; X swaps them; click a swatch to edit it |
 | Selection | Delete erases it, Backspace fills it with the primary color |
-| Edit | Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo; Ctrl+C copy (Ctrl+Shift+C the whole image's pixels), Ctrl+X cut, Ctrl+V paste, Ctrl+Shift+V paste as a new image |
+| Edit | Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo; Ctrl+C copy (Ctrl+Shift+C the whole image's pixels), Ctrl+X cut, Ctrl+V paste |
+| New from Clipboard | Click **New from Clipboard** beside the tabs or press Ctrl+Shift+V to open a copied image at its original size, including transparency. |
 | Files and tabs | Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab switch, Ctrl+Q quit; drop a file on the window to open it |
 | Canvas size | Click **Resize Canvas…** in the status bar or press Ctrl+Shift+R. Enter the width and height in pixels and choose an anchor. |
 | Pan | The wheel (Shift for sideways), a trackpad, the middle button, Space and drag, or H, the pan tool |
@@ -76,7 +77,7 @@ Each open image is a tab with its own view, history and floating pixels. The one
 
 - **sumi's format** (`.sumi`) keeps every layer, the selection and the metadata ([sumi-codec](../crates/sumi-codec/README.md#sumis-format)). Each image keeps a cache of compressed tiles, so saving again compresses only what changed.
 - **Saving to a format that loses something says so first:** PNG and JPEG hold one layer (the file gets them flattened; the open image keeps its layers), and JPEG has no transparency (transparent pixels go over the secondary color).
-- **Unsaved changes:** a new image counts once edited, an opened one once it differs from what was opened or last saved. The tab and the title show them. With hot exit off, quitting and closing a tab ask ("Save changes?": Save, Don't Save, Cancel), and Save carries on once the file is written.
+- **Unsaved changes:** a blank image counts once edited, a clipboard image immediately, and an opened image once it differs from what was opened or last saved. The tab and the title show them. With hot exit off, quitting and closing a tab ask ("Save changes?": Save, Don't Save, Cancel), and Save carries on once the file is written.
 
 ## Hot exit and the session
 

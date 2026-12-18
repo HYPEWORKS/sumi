@@ -25,3 +25,4 @@ pub const RESIZE_CANVAS: u16 = 13;
 pub const RESIZE_DIALOG: u16 = 14;
 /// Which point of the artwork stays fixed, in row-major order.
 pub const ANCHOR: u16 = 15;
+pub const NEW_FROM_CLIPBOARD: u16 = 16;

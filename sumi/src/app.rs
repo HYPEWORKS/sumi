@@ -36,6 +36,10 @@ use crate::tools::{Sampling, ToolKind, ToolSettings};
 const WHEEL_LINE: f64 = 48.0;
 /// How long a status bar message stays.
 const MESSAGE_FOR: Duration = Duration::from_secs(6);
+const NEW_FROM_CLIPBOARD: &str = "New from Clipboard";
+
+/// Width, height and straight-alpha RGBA rows from the platform.
+type ClipboardImage = (u32, u32, Vec<u8>);
 
 /// How long the last frame's parts took.
 #[derive(Clone, Copy, Debug, Default)]
@@ -118,6 +122,7 @@ fn union(a: Rect, b: Rect) -> Rect {
 #[derive(Clone, Copy, Debug, Default)]
 struct Areas {
     tabs: Rect,
+    clipboard_button: Rect,
     options: Rect,
     toolbox: Rect,
     canvas: Rect,
@@ -320,7 +325,10 @@ impl Sumi {
         self.scale = scale;
         let px = |l: f32| (l * scale).round() as i32;
         let (w, h) = (width as i32, height as i32);
-        let tabs = Rect::new(0, 0, w, px(TAB_STRIP_HEIGHT).min(h));
+        // Leave room for at least one tab on narrow windows.
+        let clipboard_w = if w >= px(260.0) { px(156.0) } else { 0 };
+        let tabs = Rect::new(0, 0, w - clipboard_w, px(TAB_STRIP_HEIGHT).min(h));
+        let clipboard_button = Rect::new(tabs.right(), 0, clipboard_w, tabs.h);
         let options = Rect::new(
             0,
             tabs.bottom(),
@@ -345,6 +353,7 @@ impl Sumi {
         );
         self.areas = Areas {
             tabs,
+            clipboard_button,
             options,
             toolbox,
             canvas,
@@ -614,9 +623,15 @@ impl Sumi {
             }
             return;
         }
-        if button == MouseButton::Left && self.areas.resize_button.contains(x as i32, y as i32) {
-            self.open_resize(now);
-            return;
+        if button == MouseButton::Left {
+            if self.areas.clipboard_button.contains(x as i32, y as i32) {
+                self.new_from_clipboard(ctx.clipboard_image());
+                return;
+            }
+            if self.areas.resize_button.contains(x as i32, y as i32) {
+                self.open_resize(now);
+                return;
+            }
         }
         if self.tab_strip.contains(x, y) {
             if let Some(e) = self.tab_strip.mouse_down(x, y, button, clicks) {
@@ -1165,6 +1180,7 @@ impl Sumi {
                 }
             }
             _ if self.panning.is_some() => CursorShape::Grabbing,
+            _ if self.areas.clipboard_button.contains(x as i32, y as i32) => CursorShape::Pointer,
             _ if self.areas.resize_button.contains(x as i32, y as i32) => CursorShape::Pointer,
             _ if !over => CursorShape::Default,
             _ if self.space || self.tool == ToolKind::Pan => CursorShape::Grab,
@@ -1297,14 +1313,17 @@ impl Sumi {
         }
     }
 
-    fn open_resize(&mut self, now: Instant) {
-        if self.painting.is_some()
+    fn dragging(&self) -> bool {
+        self.painting.is_some()
             || self.selecting.is_some()
             || self.moving.is_some()
             || self.panning.is_some()
             || self.options_bar.is_dragging()
             || self.shape.as_ref().is_some_and(|s| s.dragging())
-        {
+    }
+
+    fn open_resize(&mut self, now: Instant) {
+        if self.dragging() {
             return;
         }
         let doc = self.image.doc();
@@ -1449,7 +1468,7 @@ impl Sumi {
             }
             return;
         }
-        if m.primary() && matches!(key.shortcut_char(), Some("a" | "d" | "i" | "x" | "v" | "s")) {
+        if m.primary() && matches!(key.shortcut_char(), Some("a" | "d" | "i" | "x" | "s")) {
             self.commit_live();
         }
         if !m.primary() && self.painting.is_none() && self.selecting.is_none() {
@@ -1490,8 +1509,8 @@ impl Sumi {
                     self.copy(ctx, m.shift);
                 }
                 Some("x") => self.cut(ctx),
-                Some("v") if m.shift || m.alt => self.paste_new(ctx),
-                Some("v") => self.paste(ctx),
+                Some("v") if m.shift || m.alt => self.new_from_clipboard(ctx.clipboard_image()),
+                Some("v") => self.paste(ctx.clipboard_image()),
                 Some("a") => {
                     let (w, h) = (self.view.image.0, self.view.image.1);
                     self.set_selection("Select All", sumi_image::Selection::all(w, h));
@@ -1587,23 +1606,25 @@ impl Sumi {
     }
 
     /// The clipboard's image as a grid, or a message saying there's none.
-    fn clipboard_grid(&mut self, ctx: &mut Ctx<'_>) -> Option<sumi_image::TileGrid> {
-        match ctx.clipboard_image() {
-            Some((w, h, rgba)) if w > 0 && h > 0 && rgba.len() >= (w * h * 4) as usize => {
-                Some(sumi_ops::transform::from_rgba(w, h, &rgba))
-            }
-            _ => {
-                self.say("There's no image on the clipboard", true);
-                None
-            }
+    fn clipboard_grid(&mut self, image: Option<ClipboardImage>) -> Option<sumi_image::TileGrid> {
+        if let Some((w, h, rgba)) = image
+            && w > 0
+            && h > 0
+            && u64::from(w) * u64::from(h) <= (rgba.len() / 4) as u64
+        {
+            Some(sumi_ops::transform::from_rgba(w, h, &rgba))
+        } else {
+            self.say("There's no image on the clipboard", true);
+            None
         }
     }
 
     /// Pastes as a floating selection at the top left of what's in view, ready to move.
-    fn paste(&mut self, ctx: &mut Ctx<'_>) {
-        let Some(pixels) = self.clipboard_grid(ctx) else {
+    fn paste(&mut self, image: Option<ClipboardImage>) {
+        let Some(pixels) = self.clipboard_grid(image) else {
             return;
         };
+        self.commit_live();
         let doc = self.image.doc();
         if doc.layer(doc.current()).locked {
             return self.say("The layer is locked", true);
@@ -1621,18 +1642,16 @@ impl Sumi {
     }
 
     /// Opens the clipboard's image as a new image.
-    fn paste_new(&mut self, ctx: &mut Ctx<'_>) {
-        // (In a tab of its own.)
-        let Some(pixels) = self.clipboard_grid(ctx) else {
+    fn new_from_clipboard(&mut self, image: Option<ClipboardImage>) {
+        if self.dragging() {
+            return;
+        }
+        let Some(pixels) = self.clipboard_grid(image) else {
             return;
         };
-        let (w, h) = (pixels.width(), pixels.height());
-        let doc = sumi_image::Document::from_layers(
-            w,
-            h,
-            vec![sumi_image::Layer::with_tiles("Background", pixels)],
-        );
-        self.open_image(Image::new("Untitled", doc));
+        self.commit_live();
+        self.open_image(Image::from_clipboard(pixels));
+        self.say("Opened image from clipboard", false);
     }
 
     /// Delete: the selected pixels of the current layer become transparent.
@@ -2233,6 +2252,16 @@ impl Sumi {
             .collect();
         let p = &mut self.painter;
         self.tab_strip.draw(p, a.tabs, &infos, self.active);
+        if !a.clipboard_button.is_empty() {
+            button(
+                p,
+                a.clipboard_button,
+                NEW_FROM_CLIPBOARD,
+                false,
+                false,
+                false,
+            );
+        }
         let tool = self.tool;
         let options = self.settings.options(tool);
         self.options_bar.draw(p, a.options, tool.name(), &options);
@@ -2341,6 +2370,16 @@ impl Sumi {
     pub fn access_tree(&mut self) -> TreeUpdate {
         let mut tree = AccessTree::new();
         let mut children = vec![self.tab_strip.access(&mut tree)];
+        if !self.areas.clipboard_button.is_empty() {
+            children.push(tree.push(
+                Part::App(parts::NEW_FROM_CLIPBOARD, 0),
+                access::clickable(
+                    Role::Button,
+                    NEW_FROM_CLIPBOARD,
+                    self.areas.clipboard_button,
+                ),
+            ));
+        }
         children.push(self.options_bar.access(&mut tree, self.tool.name()));
         let active = ToolKind::ALL
             .iter()
@@ -2422,7 +2461,9 @@ impl Sumi {
             self.resize_event(e);
             return;
         }
-        if part == Part::App(parts::RESIZE_CANVAS, 0) && request.action == Action::Click {
+        if part == Part::App(parts::NEW_FROM_CLIPBOARD, 0) && request.action == Action::Click {
+            self.new_from_clipboard(ctx.clipboard_image());
+        } else if part == Part::App(parts::RESIZE_CANVAS, 0) && request.action == Action::Click {
             self.open_resize(now);
         } else if let Some(e) = self.tab_strip.access_action(part, request) {
             self.tab_event(e);
@@ -2530,6 +2571,64 @@ mod tests {
         assert_eq!(px[(h - 2) * w + w / 2], SUMI.chrome_bg.pixel());
         let tree = app.access_tree();
         assert!(tree.nodes.len() >= 10);
+        let (_, button) = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == Part::App(parts::NEW_FROM_CLIPBOARD, 0).id())
+            .unwrap();
+        assert_eq!(button.role(), Role::Button);
+        assert_eq!(button.label(), Some("New from Clipboard"));
+        assert!(button.supports_action(Action::Click));
+        assert_eq!(
+            button.bounds(),
+            Some(fude_kit::bounds(app.areas.clipboard_button))
+        );
+        assert_eq!(app.areas.tabs.right(), app.areas.clipboard_button.x);
+    }
+
+    #[test]
+    fn new_from_clipboard_keeps_pixels_and_only_reuses_the_blank_tab() {
+        let mut app = Sumi::new(Image::blank(800, 600, Px::WHITE));
+        app.layout(640, 480, 1.0);
+        app.new_from_clipboard(Some((2, 1, vec![255, 0, 0, 128, 0, 0, 0, 0])));
+        assert_eq!((app.tabs.len(), app.active), (1, 0));
+        assert_eq!(app.view.image, (2, 1));
+        assert!(app.image.modified());
+        assert!(app.image.path.is_none());
+        assert!(!app.image.history.can_undo());
+        assert!(app.floating.is_none());
+
+        app.new_from_clipboard(Some((1, 1, vec![0, 0, 0, 255])));
+        assert_eq!((app.tabs.len(), app.active), (2, 1));
+        assert_eq!(app.image.doc().pixel(0, 0), Px::BLACK);
+        app.switch_tab(0);
+        assert_eq!(
+            app.image.doc().pixel(0, 0),
+            Px::from_straight(255, 0, 0, 128)
+        );
+        assert_eq!(app.image.doc().pixel(1, 0), Px::TRANSPARENT);
+    }
+
+    #[test]
+    fn new_from_clipboard_only_commits_live_text_on_success() {
+        let mut app = Sumi::new(Image::blank(100, 80, Px::WHITE));
+        let mut text = TextEdit::new((0.0, 0.0), 16.0, false, true, Px::BLACK, app.image.doc());
+        text.paste("Hello", Instant::now());
+        app.text = Some(text);
+        for invalid in [None, Some((0, 1, vec![])), Some((u32::MAX, 2, vec![0; 4]))] {
+            app.new_from_clipboard(invalid);
+            assert!(app.message.as_ref().unwrap().0.error);
+            assert_eq!(app.tabs.len(), 1);
+            assert!(app.text.is_some());
+            assert!(!app.image.modified());
+        }
+
+        app.new_from_clipboard(Some((1, 1, vec![0; 4])));
+        assert!(app.text.is_none());
+        assert_eq!((app.tabs.len(), app.active), (2, 1));
+        app.switch_tab(0);
+        assert!(app.image.history.can_undo());
+        assert_eq!(app.view.image, (100, 80));
     }
 
     #[test]

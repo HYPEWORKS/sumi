@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use fude_platform::Waker;
 use sumi_codec::{Decoded, EncodeOptions, Format, Limits, TileCache};
-use sumi_image::{Document, History, Px, TileGrid};
+use sumi_image::{Document, History, Layer, Px, TileGrid};
 use sumi_ops::Composite;
 
 /// An open image: its history (whose current state is the document), the composite the
@@ -20,7 +20,7 @@ pub struct Image {
     pub format: Option<Format>,
     pub history: History,
     pub composite: Composite,
-    /// The version last saved or opened; `None` for a new image.
+    /// The version last saved or opened, zero for unsaved content, or `None` for a blank.
     saved: Option<u64>,
     /// Its unsaved changes were let go ("Don't Save" while quitting).
     pub discarded: bool,
@@ -35,6 +35,18 @@ impl Image {
     /// A blank canvas of one color: no pixel memory at all.
     pub fn blank(width: u32, height: u32, color: Px) -> Image {
         Image::new("Untitled", Document::new(width, height, color))
+    }
+
+    /// The clipboard's pixels need saving even before the first edit.
+    pub fn from_clipboard(pixels: TileGrid) -> Image {
+        let doc = Document::from_layers(
+            pixels.width(),
+            pixels.height(),
+            vec![Layer::with_tiles("Background", pixels)],
+        );
+        let mut image = Image::new("Untitled", doc);
+        image.saved = Some(0);
+        image
     }
 
     pub fn new(name: &str, doc: Document) -> Image {
@@ -91,7 +103,7 @@ impl Image {
         self.composite.update(self.history.current())
     }
 
-    /// Whether there are changes saving would keep: a new image counts once it's been
+    /// Whether there are changes saving would keep: a blank image counts once it's been
     /// edited, an opened or saved one once it differs from what's on disk.
     pub fn modified(&self) -> bool {
         match self.saved {

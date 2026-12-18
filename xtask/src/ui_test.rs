@@ -574,6 +574,12 @@ pub fn run(exe: &Path) -> Result<(), String> {
     d2.ctrl('y')?;
     let t = save(&d2)?;
     check("redo restores the resized canvas", saved(t).map(resized));
+    d2.ctrl('c')?;
+    d2.click_at(W - 78, TABS / 2)?;
+    check(
+        "New from Clipboard opens an unsaved image",
+        Some(wait_window(&conn, root, "Untitled*").is_some()),
+    );
     let _ = d.move_to(0, 0);
     drop(app2);
 

@@ -311,18 +311,24 @@ mod tests {
         a.history.push("Pencil", d);
         a.sync();
         let mut untouched = Image::blank(10, 10, Px::WHITE);
-        assert!(hot.write_now(&mut [&mut a, &mut untouched], 0));
+        let mut clipboard = Image::from_clipboard(TileGrid::filled(3, 2, Px::BLACK));
+        assert!(hot.write_now(&mut [&mut a, &mut untouched, &mut clipboard], 2));
         assert_eq!(a.backed_up, Some(a.doc().version()));
         drop(hot);
         let (images, active, problems) = restore(&dir);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(
             (images.len(), active),
-            (1, 0),
+            (2, 1),
             "the untouched blank image isn't kept"
         );
         assert_eq!(images[0].doc().pixel(5, 5), Px::BLACK);
         assert!(images[0].modified(), "still unsaved");
+        assert_eq!(images[1].doc().pixel(2, 1), Px::BLACK);
+        assert!(
+            images[1].modified(),
+            "an unedited clipboard image is still unsaved"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
